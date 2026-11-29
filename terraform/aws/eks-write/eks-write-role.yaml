@@ -176,6 +176,36 @@ Resources:
                 iam:AWSServiceName:
                 - eks.amazonaws.com
                 - eks-nodegroup.amazonaws.com
+                - pullthroughcache.ecr.amazonaws.com
+          - Sid: AttachEcrPullOnlyToNodeRoles
+            Effect: Allow
+            Action: iam:AttachRolePolicy
+            Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/*"
+            Condition:
+              ArnEquals:
+                iam:PolicyARN: arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly
+          - Sid: EcrPullThroughCacheRules
+            Effect: Allow
+            Resource: '*'
+            Action:
+            - ecr:DescribePullThroughCacheRules
+            - ecr:CreatePullThroughCacheRule
+          - Sid: CreateTaggedEcrRepositories
+            Effect: Allow
+            Action:
+            - ecr:CreateRepository
+            - ecr:TagResource
+            Resource: !Sub "arn:aws:ecr:*:${AWS::AccountId}:repository/*"
+            Condition:
+              StringEquals:
+                aws:RequestTag/kubespace.ai/managed: 'true'
+          - Sid: PolicyOnTaggedEcrRepositories
+            Effect: Allow
+            Action: ecr:SetRepositoryPolicy
+            Resource: !Sub "arn:aws:ecr:*:${AWS::AccountId}:repository/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/kubespace.ai/managed: 'true'
           - Sid: CreateArgoCdCapabilityOnTaggedClusters
             Effect: Allow
             Action: eks:CreateCapability
