@@ -75,10 +75,39 @@ each: `s` supply chain (Artifact Registry, Binary Authorization, Cloud Build,
 Cloud Deploy), `f` fleet (GKE Hub), `g` governance (Org Policy), `i` secrets
 inventory (Secret Manager names and metadata), or `-` for none. The opt-in
 `a` audit log (Logging Viewer and the Cloud Logging API) comes last and is
-granted only when the letter is there; a `kgb1` code never grants it. The script
+granted only when the letter is there; a `kgb1` code never grants it. Two more
+opt-in letters follow it: `n` the InfraSpace read group, which Kubespace's
+setup card ticks by default, and `v` guest inventory (VM Manager). The script
 then grants the four core roles and only those groups' roles, and enables only
 the APIs those roles use. The Terraform module takes the same choice as
 `feature_groups`.
+
+The read roles, by group. `core` is always granted, `scope` is added on a
+folder or organization, and each other group is granted only when chosen.
+None of them reads object contents, and none is `roles/viewer`.
+
+| Role | Group | What Kubespace reads with it |
+| --- | --- | --- |
+| `roles/cloudasset.viewer` | core | The inventory of the scope's resources |
+| `roles/compute.networkViewer` | core | VPC networks and firewall rules (replaced by `roles/compute.viewer` in the infraspace group) |
+| `roles/container.viewer` | core | GKE clusters and their workloads, never Secret values |
+| `roles/serviceusage.serviceUsageConsumer` | core | Bills Kubespace's read calls to your quota project |
+| `roles/browser` | scope | The folder and project hierarchy |
+| `roles/artifactregistry.reader` | supply_chain | Artifact Registry repositories and images |
+| `roles/binaryauthorization.policyViewer` | supply_chain | The Binary Authorization policy |
+| `roles/cloudbuild.builds.viewer` | supply_chain | Cloud Build history |
+| `roles/clouddeploy.viewer` | supply_chain | Cloud Deploy pipelines |
+| `roles/gkehub.viewer` | fleet | GKE Hub memberships |
+| `roles/orgpolicy.policyViewer` | governance | Effective organization policies |
+| `roles/secretmanager.viewer` | secrets_inventory | Secret names and metadata, never values |
+| `roles/logging.viewer` | audit_log | The audit log, and every other non-private log in the project |
+| `roles/compute.viewer` | infraspace | Every Compute Engine resource: VMs, disks, images, load balancers, networks |
+| `roles/dns.reader` | infraspace | Cloud DNS zones, record sets and policies |
+| `roles/browser` | infraspace | The project hierarchy, on a project connection too |
+| `roles/osconfig.viewer` | guest_inventory | VM Manager's OS inventory, patch jobs and vulnerability reports |
+
+A project connection reads that project only. To see a whole estate, connect
+the folder or organization.
 
 The script reads first, prints what is missing and asks. Only `yes` applies.
 It only adds: it never removes a binding, a rule or an object. It prints each

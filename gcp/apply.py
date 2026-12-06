@@ -72,7 +72,14 @@ FEATURE_GROUPS = {
 # "all groups", and their roles and APIs are not in READ_ROLES or READ_APIS. Their letters follow the four.
 OPT_IN_GROUPS = {
     "audit_log": ("a", ("roles/logging.viewer",), ("logging.googleapis.com",)),
+    # PRO-3892: the InfraSpace read group. Kubespace's setup card ticks it by default and always names it.
+    # roles/compute.viewer replaces roles/compute.networkViewer, which it contains.
+    "infraspace": ("n", ("roles/browser", "roles/compute.viewer", "roles/dns.reader"), ("dns.googleapis.com",)),
+    # PRO-3892: VM Manager's OS inventory, patch jobs and vulnerability reports.
+    "guest_inventory": ("v", ("roles/osconfig.viewer",), ("osconfig.googleapis.com",)),
 }
+# PRO-3892: a core role an opt-in group's role contains, so the group grants that one in its place.
+REPLACED_ROLES = {"infraspace": ("roles/compute.networkViewer",)}
 # Enabled in the quota project, which Kubespace's read calls bill.
 READ_APIS = (
     "artifactregistry.googleapis.com",
@@ -112,7 +119,7 @@ IMPERSONATION_ROLE = "roles/iam.workloadIdentityUser"
 
 _PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _CODE = re.compile(rf"({BLUEPRINT}|{BLUEPRINT_GROUPS})\.([pfo])\.([a-z0-9-]{{1,30}})\.(-|{_PROJECT})\."
-                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?))?\."
+                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?n?v?))?\."
                    r"([0-9a-f]{6})\Z")
 _PROJECT_ID = re.compile(_PROJECT + r"\Z")
 _NUMERIC = re.compile(r"[0-9]{1,20}\Z")
@@ -152,7 +159,9 @@ def decode(code: str) -> dict[str, Any]:
     left_out_apis = {a for g in left_out for a in FEATURE_GROUPS[g][2]}
     opt_in = [g for g, (letter, _, _) in OPT_IN_GROUPS.items() if letters is not None and letter in letters]
     groups += opt_in
-    roles = [r for r in READ_ROLES if r not in left_out_roles] + [r for g in opt_in for r in OPT_IN_GROUPS[g][1]]
+    replaced = {r for g in opt_in for r in REPLACED_ROLES.get(g, ())}
+    roles = [r for r in READ_ROLES if r not in left_out_roles | replaced]
+    roles += [r for g in opt_in for r in OPT_IN_GROUPS[g][1] if r not in roles]
     opt_in_apis = [a for g in opt_in for a in OPT_IN_GROUPS[g][2]]
     kind = _KIND[kind_letter]
     if kind == "project":
@@ -178,7 +187,7 @@ def decode(code: str) -> dict[str, Any]:
                  "attribute_condition": f"assertion.sub == '{subject}'"},
         "reader": reader,
         "impersonation_member": member,
-        "roles": roles if kind == "project" else roles + list(SCOPE_ROLES),
+        "roles": roles if kind == "project" else roles + [r for r in SCOPE_ROLES if r not in roles],
         "apis": {"pool_project": list(POOL_APIS),
                  "quota_project": [a for a in READ_APIS if a not in left_out_apis] + opt_in_apis},
         "vpc_sc": {"identity": f"serviceAccount:{reader}", "services": list(VPC_SC_SERVICES)},

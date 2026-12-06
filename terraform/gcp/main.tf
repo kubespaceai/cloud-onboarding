@@ -47,11 +47,22 @@ locals {
   }
   # PRO-3577: the opt-in groups, off unless listed in feature_groups. Never in the default, and their
   # roles and APIs are not in read_roles or read_apis.
+  # PRO-3892: infraspace is the InfraSpace read group, which Kubespace's setup ticks by default and always
+  # lists. roles/compute.viewer replaces roles/compute.networkViewer, which it contains. guest_inventory reads
+  # VM Manager's OS inventory, patch jobs and vulnerability reports.
   opt_in_group_roles = {
-    audit_log = ["roles/logging.viewer"]
+    audit_log       = ["roles/logging.viewer"]
+    infraspace      = ["roles/browser", "roles/compute.viewer", "roles/dns.reader"]
+    guest_inventory = ["roles/osconfig.viewer"]
   }
   opt_in_group_apis = {
-    audit_log = ["logging.googleapis.com"]
+    audit_log       = ["logging.googleapis.com"]
+    infraspace      = ["dns.googleapis.com"]
+    guest_inventory = ["osconfig.googleapis.com"]
+  }
+  # A core role an opt-in group's role contains: the group grants that one in its place.
+  replaced_group_roles = {
+    infraspace = ["roles/compute.networkViewer"]
   }
   left_out       = [for group in keys(local.feature_group_roles) : group if !contains(var.feature_groups, group)]
   left_out_roles = flatten([for group in local.left_out : local.feature_group_roles[group]])
@@ -59,9 +70,11 @@ locals {
   opted_in       = [for group in keys(local.opt_in_group_roles) : group if contains(var.feature_groups, group)]
   opt_in_roles   = flatten([for group in local.opted_in : local.opt_in_group_roles[group]])
   opt_in_apis    = flatten([for group in local.opted_in : local.opt_in_group_apis[group]])
-  granted_roles  = concat([for role in local.read_roles : role if !contains(local.left_out_roles, role)], local.opt_in_roles)
+  replaced_roles = flatten([for group in local.opted_in : lookup(local.replaced_group_roles, group, [])])
+  granted_roles = distinct(concat([for role in local.read_roles : role
+  if !contains(local.left_out_roles, role) && !contains(local.replaced_roles, role)], local.opt_in_roles))
 
-  roles = var.scope_type == "project" ? local.granted_roles : concat(local.granted_roles, ["roles/browser"])
+  roles = var.scope_type == "project" ? local.granted_roles : distinct(concat(local.granted_roles, ["roles/browser"]))
 
   # The APIs Kubespace's read calls use, enabled on the quota project. Cloud Resource Manager and
   # Org Policy have their own resources (module 1.0 and 1.1), so their addresses stay the same.
