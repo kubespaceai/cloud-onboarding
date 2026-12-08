@@ -152,13 +152,17 @@ It does not touch `KubespaceReadOnly`, so call it next to the read role, or on i
 
 ```hcl
 module "kubespace_eks_write" {
-  source = "git::https://github.com/kubespaceai/cloud-onboarding.git//terraform/aws/eks-write?ref=v1.9.1"
+  source = "git::https://github.com/kubespaceai/cloud-onboarding.git//terraform/aws/eks-write?ref=v1.12.1"
 
   org_subject         = "<subject Kubespace gives you>"
   org_audience        = "<audience Kubespace gives you>"
   expected_account_id = "<the AWS account ID on the setup card>"
 }
 ```
+
+Since module 1.12.1 the write role can add `kubespace.ai/managed` only to an EKS cluster, node group, add-on or
+ECR repository it creates in the same call: tagging an existing resource that lacks the tag is denied by IAM. To
+narrow an existing write role, raise the release in your module call and apply; only the stack's policy changes.
 
 The paths are `terraform/aws`, `terraform/azure` and `terraform/gcp`. Their
 inputs and outputs are stable within a major version. `examples/basic/main.tf`

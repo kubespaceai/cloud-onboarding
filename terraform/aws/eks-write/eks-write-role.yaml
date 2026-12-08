@@ -121,6 +121,7 @@ Resources:
             Resource: '*'
             Condition:
               StringEquals:
+                aws:ResourceTag/kubespace.ai/managed: 'true'
                 aws:RequestTag/kubespace.ai/managed: 'true'
           - Sid: ReadKubespaceRoles
             Effect: Allow
@@ -192,12 +193,18 @@ Resources:
             - ecr:CreatePullThroughCacheRule
           - Sid: CreateTaggedEcrRepositories
             Effect: Allow
-            Action:
-            - ecr:CreateRepository
-            - ecr:TagResource
+            Action: ecr:CreateRepository
             Resource: !Sub "arn:aws:ecr:*:${AWS::AccountId}:repository/*"
             Condition:
               StringEquals:
+                aws:RequestTag/kubespace.ai/managed: 'true'
+          - Sid: TagOnCreateEcrRepositories
+            Effect: Allow
+            Action: ecr:TagResource
+            Resource: !Sub "arn:aws:ecr:*:${AWS::AccountId}:repository/*"
+            Condition:
+              StringEquals:
+                aws:ResourceTag/kubespace.ai/managed: 'true'
                 aws:RequestTag/kubespace.ai/managed: 'true'
           - Sid: PolicyOnTaggedEcrRepositories
             Effect: Allow
