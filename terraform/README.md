@@ -7,7 +7,7 @@ or service-account key is created, and nothing is stored at Kubespace.
 
 | Submodule | Grants | Covers |
 | --- | --- | --- |
-| `aws` | Role `KubespaceReadOnly` (SecurityAudit, ViewOnlyAccess) in this account, as `role.yaml`; with units, also a service-managed StackSet that deploys the same role to every account of those units, as `organization.yaml` | This account; or every account in those units, including accounts added later. Accounts that leave lose the role. |
+| `aws` | Role `KubespaceReadOnly` (SecurityAudit, ViewOnlyAccess, and the inline policy `KubespaceCloudControlRead`) in this account, as `role.yaml`; with units, also a service-managed StackSet that deploys the same role to every account of those units, as `organization.yaml` | This account; or every account in those units, including accounts added later. Accounts that leave lose the role. |
 | `azure` | A user-assigned managed identity with a federated credential for your Kubespace subject, and **Reader** on a management group, a subscription or a resource group | Every subscription under the group, including subscriptions added later; or the one subscription or resource group |
 | `gcp` | A Workload Identity pool, provider and `kubespace-reader` service account in a project of your organization, that only your Kubespace org's subject may impersonate; the read roles of a single-project connection (including `roles/orgpolicy.policyViewer`) to that reader on a project, or plus `roles/browser` on a folder or organization; the read APIs; optionally a VPC Service Controls ingress rule | The project, or every project under the folder or organization, including projects added later |
 
@@ -133,6 +133,13 @@ module "kubespace_aws" {
 Without units, `kubespace_account_setup` is the body of
 `POST /api/v1/cloud-connections/aws/setup`. With units, `kubespace_setup` holds
 one body of `POST /api/v1/cloud-org-scopes/aws/setup` per unit.
+
+### AWS Cloud Control reads (module 1.12)
+
+Since module 1.12 `KubespaceReadOnly` also holds the inline policy `KubespaceCloudControlRead`, in this
+account and in every StackSet account: `cloudformation:GetResource`, `logs:GetDataProtectionPolicy`,
+`s3:GetIntelligentTieringConfiguration` and `s3:ListTagsForResource`. Kubespace uses them to read back a
+change you ran yourself. To add them to an existing connection, raise the release in your module call and apply.
 
 ### AWS EKS write role (module 1.9)
 

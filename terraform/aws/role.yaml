@@ -29,6 +29,22 @@ Resources:
       ManagedPolicyArns:
         - arn:aws:iam::aws:policy/SecurityAudit
         - arn:aws:iam::aws:policy/job-function/ViewOnlyAccess
+      # PRO-4144: Cloud Control GetResource for an export step's verify read, and the read-handler actions the
+      # two managed policies miss for S3 buckets and log groups. Cloud Control reads as this role, so it reads
+      # nothing the role could not read itself. Reads only.
+      Policies:
+        - PolicyName: KubespaceCloudControlRead
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: CloudControlRead
+                Effect: Allow
+                Action:
+                  - cloudformation:GetResource
+                  - logs:GetDataProtectionPolicy
+                  - s3:GetIntelligentTieringConfiguration
+                  - s3:ListTagsForResource
+                Resource: "*"
 Outputs:
   RoleArn:
     Value: !GetAtt KubespaceReadOnly.Arn

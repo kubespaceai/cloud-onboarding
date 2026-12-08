@@ -48,6 +48,27 @@ resource "aws_iam_role_policy_attachment" "kubespace_read" {
   policy_arn = each.value
 }
 
+# PRO-4159: role.yaml's inline policy. Cloud Control GetResource, and the reads the two managed
+# policies miss for S3 buckets and log groups. Reads only.
+resource "aws_iam_role_policy" "kubespace_cloud_control_read" {
+  name = "KubespaceCloudControlRead"
+  role = aws_iam_role.kubespace_read_only.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid    = "CloudControlRead"
+      Effect = "Allow"
+      Action = [
+        "cloudformation:GetResource",
+        "logs:GetDataProtectionPolicy",
+        "s3:GetIntelligentTieringConfiguration",
+        "s3:ListTagsForResource",
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
 resource "aws_cloudformation_stack_set" "kubespace_read_only" {
   count = local.organization ? 1 : 0
 
