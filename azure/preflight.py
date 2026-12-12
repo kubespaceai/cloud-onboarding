@@ -300,15 +300,45 @@ def _deny_targets(definition: dict[str, Any], parameters: dict[str, Any]) -> set
     return {TARGET_TYPES[t] for t in hits}
 
 
+_BUILTIN = "/providers/microsoft.authorization/policydefinitions/"
+# One page of built-in definitions holds hundreds; this stops a loop on a bad nextLink.
+MAX_DEFINITION_PAGES = 40
+
+
 class Definitions:
-    """Policy definitions read once each, through ARM GETs."""
+    """Policy definitions read through ARM GETs: the built-in ones in bulk, the custom ones one each.
+
+    Each ``az`` call costs about 1.5 s to start in Cloud Shell, and "ASC Default" alone holds more than 200
+    built-in members. So the built-in definitions are listed once, in a few paged GETs (SEC-948), and a
+    member is read on its own only when it is custom or the list could not be read.
+    """
 
     def __init__(self, reader: Reader) -> None:
         self.reader = reader
         self.cache: dict[str, Any] = {}
+        self.bulk_tried = False
+
+    def _bulk(self) -> None:
+        """List every built-in definition once. If it fails, each one is read on its own as before."""
+        self.bulk_tried = True
+        url = (f"{API}/providers/Microsoft.Authorization/policyDefinitions"
+               "?api-version=2023-04-01&$filter=policyType%20eq%20'BuiltIn'")
+        try:
+            for _ in range(MAX_DEFINITION_PAGES):
+                page = self.reader.json("rest", "--method", "get", "--url", url) or {}
+                for found in page.get("value") or []:
+                    if isinstance(found, dict) and str(found.get("id", "")).lower().startswith(_BUILTIN):
+                        self.cache.setdefault(str(found["id"]).lower(), found)
+                url = str(page.get("nextLink") or "")
+                if not url.startswith(f"{API}/"):
+                    return
+        except Unreadable:
+            return
 
     def read(self, definition_id: str) -> Any:
         key = definition_id.lower()
+        if key not in self.cache and key.startswith(_BUILTIN) and not self.bulk_tried:
+            self._bulk()
         if key not in self.cache:
             try:
                 self.cache[key] = self.reader.get(definition_id, "2023-04-01") or {}
