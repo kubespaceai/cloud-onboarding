@@ -31,6 +31,10 @@ or `accounts/<account-id>`) it collects:
   actions such as `ec2:DescribeInstances` and `eks:DescribeCluster`). A
   statement with a condition, or one narrowed to some resources or
   principals, is marked as conditional: it may not apply to Kubespace's role.
+  Statements that deny the log read (`logs:FilterLogEvents`,
+  `logs:GetLogEvents`) are listed too, and for a Region lock (a condition on
+  `aws:RequestedRegion`) the Regions it leaves open: these limit the log
+  feature only, never the connection.
   The summary names the policy, the statement and the matched actions, never
   the policy text.
 

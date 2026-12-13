@@ -8,7 +8,8 @@ only reads. For the scope you name it collects:
 - the organizational units and the member accounts in scope;
 - the Regions enabled in your account;
 - service control policies (SCPs) and resource control policies (RCPs) attached in scope whose Deny
-  statements would stop Kubespace's role being assumed (``sts:AssumeRoleWithWebIdentity``) or its reads.
+  statements would stop Kubespace's role being assumed (``sts:AssumeRoleWithWebIdentity``) or its reads,
+  or its log read (``logs:FilterLogEvents``, ``logs:GetLogEvents``), with the Regions a Region lock leaves open.
 
 It prints the exact JSON it would send, then asks before sending it to Kubespace with your
 single-use pairing code. It never sends credentials, keys or tokens, and it never creates, attaches
@@ -43,6 +44,13 @@ READ_ACTIONS = ("sts:GetCallerIdentity", "iam:GetRole", "iam:ListRoles", "iam:Li
                 "ec2:DescribeInstances", "ec2:DescribeVpcs", "eks:ListClusters", "eks:DescribeCluster",
                 "s3:ListAllMyBuckets", "cloudformation:GetResource", "logs:GetDataProtectionPolicy",
                 "s3:GetIntelligentTieringConfiguration", "s3:ListTagsForResource")
+# SEC-975: the two calls of Kubespace's log read (ADR-045 2.5). A deny of them limits the log feature only.
+LOG_ACTIONS = ("logs:FilterLogEvents", "logs:GetLogEvents")
+# SEC-975: a Region lock is a Deny whose condition allows only the Regions named for aws:RequestedRegion.
+REGION_KEY = "aws:requestedregion"
+REGION_OPERATORS = ("stringnotequals", "stringnotequalsignorecase", "stringnotlike")
+REGION_PATTERN = re.compile(r"[a-z0-9*?-]{1,30}\Z")
+MAX_REGIONS = 40
 POLICY_TYPES = {"SERVICE_CONTROL_POLICY": "scp", "RESOURCE_CONTROL_POLICY": "rcp"}
 MAX_UNITS = 500
 MAX_ACCOUNTS = 1000
@@ -277,6 +285,40 @@ def statement_denies(statement: dict[str, Any]) -> tuple[list[str], list[str]]:
     return [a for a in TRUST_ACTIONS if hit(a)], [a for a in READ_ACTIONS if hit(a)]
 
 
+def log_denies(statement: dict[str, Any]) -> list[str]:
+    """SEC-975: for one Deny statement, the log read actions it denies (before any condition)."""
+    if str(statement.get("Effect", "")) != "Deny":
+        return []
+    if "NotAction" in statement:
+        excluded = _list(statement["NotAction"])
+        return [a for a in LOG_ACTIONS if not _matches(excluded, a)]
+    listed = _list(statement.get("Action"))
+    return [a for a in LOG_ACTIONS if _matches(listed, a)]
+
+
+def regions_allowed(statement: dict[str, Any]) -> list[str] | None:
+    """SEC-975: the Regions a Region lock leaves open, as written (``eu-*`` stays a pattern); None when it is not one.
+
+    A Region lock denies a request whose ``aws:RequestedRegion`` is not one of the values of a negated string
+    operator (``StringNotEquals``, ``StringNotEqualsIgnoreCase`` or ``StringNotLike``, with or without a
+    ``ForAllValues:``/``ForAnyValue:`` prefix). Values outside the Region shape are dropped.
+    """
+    condition = statement.get("Condition")
+    if not isinstance(condition, dict):
+        return None
+    found: list[str] = []
+    locked = False
+    for operator, keys in condition.items():
+        name = str(operator).lower().split(":")[-1]
+        if name not in REGION_OPERATORS or not isinstance(keys, dict):
+            continue
+        for key, values in keys.items():
+            if str(key).lower() == REGION_KEY:
+                locked = True
+                found.extend(v.lower() for v in _list(values) if REGION_PATTERN.fullmatch(v.lower()))
+    return sorted(set(found))[:MAX_REGIONS] if locked else None
+
+
 def _conditional(statement: dict[str, Any]) -> bool:
     """A condition, a narrowed resource or principal: the deny may not apply to Kubespace's role."""
     if statement.get("Condition") or "NotResource" in statement or "NotPrincipal" in statement:
@@ -317,13 +359,18 @@ def policy_denies(reader: Reader, types: list[str], in_scope: set[str]) -> dict[
             if not isinstance(statement, dict):
                 continue
             trust, reads = statement_denies(statement)
-            if not trust and not reads:
+            logs = log_denies(statement)
+            if not trust and not reads and not logs:
                 continue
             item: dict[str, Any] = {
                 "policy_id": policy_id, "type": POLICY_TYPES[policy_type], "aws_managed": bool(listed.get("AwsManaged")),
                 "targets": targets[:50], "statement": index,
-                "denies": [d for d, hit in (("trust", trust), ("read", reads)) if hit],
+                "denies": [d for d, hit in (("trust", trust), ("read", reads), ("log", logs)) if hit],
                 "actions": (trust + reads)[:20], "conditional": _conditional(statement)}
+            if logs:
+                item["log_actions"] = logs  # SEC-975
+            if logs and (allowed := regions_allowed(statement)) is not None:
+                item["regions_allowed"] = allowed  # SEC-975: a Region lock on the log read
             if isinstance(statement.get("Sid"), str) and SID.fullmatch(statement["Sid"]):
                 item["sid"] = statement["Sid"]
             if name := _display(listed.get("Name")):
