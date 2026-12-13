@@ -36,11 +36,13 @@ from typing import Any
 SCHEMA = "kubespace.aws-preflight/v1"
 # What a deny can stop: the role being assumed through the org's Google identity, and what it reads.
 TRUST_ACTIONS = ("sts:AssumeRoleWithWebIdentity",)
-# Representative reads of Kubespace's read-only role (SecurityAudit and ViewOnlyAccess). Only these are matched.
+# Representative reads of Kubespace's read-only role (SecurityAudit and ViewOnlyAccess), then the four actions of its
+# inline policy KubespaceCloudControlRead (SEC-972). Only these are matched.
 READ_ACTIONS = ("sts:GetCallerIdentity", "iam:GetRole", "iam:ListRoles", "iam:ListAttachedRolePolicies",
                 "organizations:ListAccounts", "organizations:ListPolicies", "ec2:DescribeRegions",
                 "ec2:DescribeInstances", "ec2:DescribeVpcs", "eks:ListClusters", "eks:DescribeCluster",
-                "s3:ListAllMyBuckets")
+                "s3:ListAllMyBuckets", "cloudformation:GetResource", "logs:GetDataProtectionPolicy",
+                "s3:GetIntelligentTieringConfiguration", "s3:ListTagsForResource")
 POLICY_TYPES = {"SERVICE_CONTROL_POLICY": "scp", "RESOURCE_CONTROL_POLICY": "rcp"}
 MAX_UNITS = 500
 MAX_ACCOUNTS = 1000
