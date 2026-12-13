@@ -38,8 +38,9 @@ SCHEMA = "kubespace.gcp-preflight/v1"
 KUBESPACE_APIS = (
     "artifactregistry.googleapis.com", "binaryauthorization.googleapis.com", "cloudasset.googleapis.com",
     "cloudbuild.googleapis.com", "clouddeploy.googleapis.com", "cloudresourcemanager.googleapis.com",
-    "compute.googleapis.com", "container.googleapis.com", "gkehub.googleapis.com", "orgpolicy.googleapis.com",
-    "osconfig.googleapis.com", "secretmanager.googleapis.com", "serviceusage.googleapis.com",
+    "compute.googleapis.com", "container.googleapis.com", "dns.googleapis.com", "gkehub.googleapis.com", "logging.googleapis.com",
+    "monitoring.googleapis.com", "orgpolicy.googleapis.com", "osconfig.googleapis.com", "secretmanager.googleapis.com",
+    "serviceusage.googleapis.com",
 )
 DRS_CONSTRAINTS = ("iam.allowedPolicyMemberDomains", "iam.managed.allowedPolicyMembers")
 MAX_FOLDERS = 500
