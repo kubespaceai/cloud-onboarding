@@ -7,7 +7,7 @@ Runs under your own gcloud identity and only reads. It collects, for the scope y
 - GKE clusters: private or public, Autopilot or Standard, DNS endpoint, release channel;
 - organization policies, including iam.allowedPolicyMemberDomains and iam.managed.allowedPolicyMembers;
 - VPC Service Controls perimeters and which of your projects are in them;
-- which of the APIs Kubespace reads are enabled.
+- which of the APIs Kubespace reads are enabled, VM Manager's OS Config API included.
 
 It prints the exact JSON it would send, then asks before sending it to Kubespace with your
 single-use pairing code. It never sends credentials or tokens. Anything you can't read is
@@ -33,11 +33,13 @@ from typing import Any
 
 SCHEMA = "kubespace.gcp-preflight/v1"
 # The APIs Kubespace's read-only connection calls. Only these are reported, nothing else you have enabled.
+# SEC-959: osconfig.googleapis.com says whether VM Manager is already on, so the setup can offer its guest
+# inventory read. The pre-flight only lists the enabled services: it never enables one or touches a VM.
 KUBESPACE_APIS = (
     "artifactregistry.googleapis.com", "binaryauthorization.googleapis.com", "cloudasset.googleapis.com",
     "cloudbuild.googleapis.com", "clouddeploy.googleapis.com", "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com", "container.googleapis.com", "gkehub.googleapis.com", "orgpolicy.googleapis.com",
-    "secretmanager.googleapis.com", "serviceusage.googleapis.com",
+    "osconfig.googleapis.com", "secretmanager.googleapis.com", "serviceusage.googleapis.com",
 )
 DRS_CONSTRAINTS = ("iam.allowedPolicyMemberDomains", "iam.managed.allowedPolicyMembers")
 MAX_FOLDERS = 500
