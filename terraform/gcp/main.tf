@@ -50,15 +50,19 @@ locals {
   # PRO-3892: infraspace is the InfraSpace read group, which Kubespace's setup ticks by default and always
   # lists. roles/compute.viewer replaces roles/compute.networkViewer, which it contains. guest_inventory reads
   # VM Manager's OS inventory, patch jobs and vulnerability reports.
+  # SEC-956: metrics reads Cloud Monitoring metric time series, never log entries. Kubespace's setup ticks it by
+  # default and always lists it.
   opt_in_group_roles = {
     audit_log       = ["roles/logging.viewer"]
     infraspace      = ["roles/browser", "roles/compute.viewer", "roles/dns.reader"]
     guest_inventory = ["roles/osconfig.viewer"]
+    metrics         = ["roles/monitoring.viewer"]
   }
   opt_in_group_apis = {
     audit_log       = ["logging.googleapis.com"]
     infraspace      = ["dns.googleapis.com"]
     guest_inventory = ["osconfig.googleapis.com"]
+    metrics         = ["monitoring.googleapis.com"]
   }
   # A core role an opt-in group's role contains: the group grants that one in its place.
   replaced_group_roles = {

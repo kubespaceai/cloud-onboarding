@@ -77,6 +77,9 @@ OPT_IN_GROUPS = {
     "infraspace": ("n", ("roles/browser", "roles/compute.viewer", "roles/dns.reader"), ("dns.googleapis.com",)),
     # PRO-3892: VM Manager's OS inventory, patch jobs and vulnerability reports.
     "guest_inventory": ("v", ("roles/osconfig.viewer",), ("osconfig.googleapis.com",)),
+    # SEC-956 (ADR-045 amendment): Cloud Monitoring metric time series. Kubespace's setup card ticks it by default
+    # and always names it. roles/monitoring.viewer reads metrics, never log entries.
+    "metrics": ("m", ("roles/monitoring.viewer",), ("monitoring.googleapis.com",)),
 }
 # PRO-3892: a core role an opt-in group's role contains, so the group grants that one in its place.
 REPLACED_ROLES = {"infraspace": ("roles/compute.networkViewer",)}
@@ -119,7 +122,7 @@ IMPERSONATION_ROLE = "roles/iam.workloadIdentityUser"
 
 _PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _CODE = re.compile(rf"({BLUEPRINT}|{BLUEPRINT_GROUPS})\.([pfo])\.([a-z0-9-]{{1,30}})\.(-|{_PROJECT})\."
-                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?n?v?))?\."
+                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?n?v?m?))?\."
                    r"([0-9a-f]{6})\Z")
 _PROJECT_ID = re.compile(_PROJECT + r"\Z")
 _NUMERIC = re.compile(r"[0-9]{1,20}\Z")
