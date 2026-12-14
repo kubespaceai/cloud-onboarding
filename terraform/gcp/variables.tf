@@ -117,7 +117,7 @@ variable "quota_project_id" {
 }
 
 variable "feature_groups" {
-  description = "The optional feature groups Kubespace reads, besides the core roles it always needs: supply_chain (Artifact Registry, Binary Authorization, Cloud Build, Cloud Deploy), fleet (GKE Hub), governance (Org Policy), secrets_inventory (Secret Manager names and metadata). All four by default. A group left out grants none of its roles and enables none of its APIs. Opt-in, never in the default, granted only when listed: audit_log (roles/logging.viewer and the Cloud Logging API); infraspace (roles/compute.viewer in place of roles/compute.networkViewer, roles/dns.reader and roles/browser, and the Cloud DNS API); guest_inventory (roles/osconfig.viewer and the OS Config API); metrics (roles/monitoring.viewer and the Cloud Monitoring API); logs (a project scope only: the kubespace-logs view on _Default, which leaves out data access audit logs and load balancer request logs, and roles/logging.viewAccessor on that view and on _Required's _AllLogs only, never roles/logging.viewer)."
+  description = "The optional feature groups Kubespace reads, besides the core roles it always needs: supply_chain (Artifact Registry, Binary Authorization, Cloud Build, Cloud Deploy), fleet (GKE Hub), governance (Org Policy), secrets_inventory (Secret Manager names and metadata). All four by default. A group left out grants none of its roles and enables none of its APIs. Opt-in, never in the default, granted only when listed: audit_log (roles/logging.viewer and the Cloud Logging API); infraspace (roles/compute.viewer in place of roles/compute.networkViewer, roles/dns.reader and roles/browser, and the Cloud DNS API); guest_inventory (roles/osconfig.viewer and the OS Config API); metrics (roles/monitoring.viewer and the Cloud Monitoring API); logs (the kubespace-logs view on _Default, which leaves out data access audit logs and load balancer request logs, and roles/logging.viewAccessor on that view and on _Required's _AllLogs only, never roles/logging.viewer; on a project scope in that project, on a folder or organization scope in each project of log_projects)."
   type        = list(string)
   default     = ["supply_chain", "fleet", "governance", "secrets_inventory"]
   nullable    = false
@@ -125,11 +125,6 @@ variable "feature_groups" {
   validation {
     condition     = alltrue([for group in var.feature_groups : contains(["supply_chain", "fleet", "governance", "secrets_inventory", "audit_log", "infraspace", "guest_inventory", "metrics", "logs"], group)])
     error_message = "feature_groups lists some of supply_chain, fleet, governance, secrets_inventory, audit_log, infraspace, guest_inventory, metrics and logs."
-  }
-
-  validation {
-    condition     = !contains(var.feature_groups, "logs") || var.scope_type == "project"
-    error_message = "The logs group applies to a project scope only."
   }
 }
 
@@ -164,5 +159,27 @@ variable "vpc_sc_perimeter" {
   validation {
     condition     = var.vpc_sc_perimeter == null || var.org_subject != null
     error_message = "The ingress rule names kubespace-reader, so it needs a customer pool (org_subject)."
+  }
+}
+
+variable "log_projects" {
+  description = "SEC-977: with the logs group on a folder or organization scope, every project under it that Kubespace reads logs in, each with the location of its _Default log bucket (global unless your organisation stores logs in a region). Each gets the kubespace-logs view and the two view grants, in that project only; nothing log-related is granted on the folder or organization. List sub-folders' projects too: the module does not look them up. A project added later is added here (or through its Kubespace turn-on card). Empty on a project scope."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for project, location in var.log_projects : can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", project)) && can(regex("^[a-z][a-z0-9-]{1,30}$", location))])
+    error_message = "log_projects maps a project ID to its _Default bucket's location, such as { \"acme-prod-1\" = \"global\" }."
+  }
+
+  validation {
+    condition     = !contains(var.feature_groups, "logs") || var.scope_type == "project" || length(var.log_projects) > 0
+    error_message = "The logs group on a folder or organization scope needs log_projects: the projects under it to create the log view in."
+  }
+
+  validation {
+    condition     = length(var.log_projects) == 0 || (var.scope_type != "project" && contains(var.feature_groups, "logs"))
+    error_message = "log_projects is for the logs group on a folder or organization scope; a project scope uses log_bucket_location."
   }
 }

@@ -134,6 +134,22 @@ locals {
     kubespace-audit-activity = "${local.log_buckets}/_Required/views/_AllLogs"
   } : {}
 
+  # SEC-977: on a folder or organization scope, the same view and the same two conditional grants in each project
+  # of var.log_projects, each in that project's own IAM policy. Nothing log-related is bound on the folder or
+  # organization: a condition there would also match the folder's and organization's own _Required/_AllLogs.
+  scope_logs         = contains(var.feature_groups, "logs") && var.scope_type != "project"
+  scope_log_projects = local.scope_logs ? var.log_projects : {}
+  scope_log_grants = merge({}, [for project, location in local.scope_log_projects : {
+    "${project}/kubespace-logs" = {
+      project = project, title = "kubespace-logs"
+      view    = "projects/${project}/locations/${location}/buckets/_Default/views/${local.log_view_id}"
+    }
+    "${project}/kubespace-audit-activity" = {
+      project = project, title = "kubespace-audit-activity"
+      view    = "projects/${project}/locations/${location}/buckets/_Required/views/_AllLogs"
+    }
+  }]...)
+
   # The services the VPC Service Controls ingress rule admits kubespace-reader to.
   vpc_sc_services = [
     "cloudasset.googleapis.com",
@@ -271,6 +287,43 @@ resource "google_project_iam_member" "logs" {
   }
 
   depends_on = [google_service_account.reader, google_logging_log_view.kubespace]
+}
+
+# SEC-977: a folder or organization scope's projects (var.log_projects): the same API, view and grants, per project.
+resource "google_project_service" "scope_logging" {
+  for_each = local.scope_log_projects
+
+  project            = each.key
+  service            = "logging.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_logging_log_view" "scope" {
+  for_each = local.scope_log_projects
+
+  parent      = "projects/${each.key}"
+  location    = each.value
+  bucket      = "projects/${each.key}/locations/${each.value}/buckets/_Default"
+  name        = local.log_view_id
+  description = "Kubespace log read: no data access audit logs, no load balancer request logs"
+  filter      = local.log_view_filter
+
+  depends_on = [google_project_service.scope_logging]
+}
+
+resource "google_project_iam_member" "scope_logs" {
+  for_each = local.scope_log_grants
+
+  project = each.value.project
+  role    = "roles/logging.viewAccessor"
+  member  = local.member
+
+  condition {
+    title      = each.value.title
+    expression = "resource.name == \"${each.value.view}\""
+  }
+
+  depends_on = [google_service_account.reader, google_logging_log_view.scope]
 }
 
 # --- APIs on the quota project --------------------------------------------------------------

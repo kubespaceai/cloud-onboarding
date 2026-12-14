@@ -203,9 +203,11 @@ def decode(code: str) -> dict[str, Any]:
     reader = f"{READER_ACCOUNT_ID}@{pool_project}.iam.gserviceaccount.com"
     logs = None
     if "logs" in opt_in:
-        if kind != "project":
-            raise ValueError("the logs group applies to a project scope only")
-        logs = log_views(scope_id, location or LOG_DEFAULT_LOCATION)
+        # SEC-977: on a folder or organization, the plan finds the projects under it (sub-folders too) and gives
+        # each the same view and grants as a project scope. The code's location is the fallback for a project
+        # whose buckets cannot be listed yet (its Cloud Logging API is off).
+        logs = log_views(scope_id, location or LOG_DEFAULT_LOCATION) if kind == "project" else \
+            {"scope": True, "location": location or LOG_DEFAULT_LOCATION}
     member = (f"principal://iam.googleapis.com/projects/{number}/locations/global/"
               f"workloadIdentityPools/{pool_id}/subject/{subject}")
     return {
@@ -507,8 +509,13 @@ def plan(bp: dict[str, Any], cloud: Cloud, perimeter: str | None = None) -> Plan
                                          after_account_create=account is None))
 
     _plan_apis(cloud, result, bp["quota_project"], bp["apis"]["quota_project"], seen)
-    if bp.get("logs"):
-        _plan_logs(bp, cloud, result, policy, member, seen, account is None)
+    if bp.get("logs") and kind == "project":
+        _plan_logs(bp, bp["logs"], cloud, result, policy, member, seen, account is None)
+    elif bp.get("logs"):
+        for project in scope_projects(cloud, kind, scope_id):
+            project_policy = cloud.read("projects", "get-iam-policy", project)
+            logs = log_views(project, _log_location(cloud, project, bp["logs"]["location"]))
+            _plan_logs(bp, logs, cloud, result, project_policy, member, seen, account is None)
 
     if perimeter:
         _plan_perimeter(bp, cloud, result, perimeter)
@@ -525,16 +532,53 @@ def _has_conditional(policy: Any, role: str, member: str, expression: str) -> bo
     return False
 
 
-def _plan_logs(bp: dict[str, Any], cloud: Cloud, result: Plan, policy: Any, member: str,
+def scope_projects(cloud: Cloud, kind: str, scope_id: str) -> list[str]:
+    """SEC-977: the active projects under a folder or organization, sub-folders included, sorted."""
+    projects: set[str] = set()
+    parents, walked = [(kind, scope_id)], set()
+    while parents:
+        parent = parents.pop(0)
+        if parent in walked:
+            continue
+        walked.add(parent)
+        parent_type, parent_id = parent
+        listed = cloud.read("projects", "list",
+                            f"--filter=parent.type={parent_type} AND parent.id={parent_id} AND lifecycleState=ACTIVE")
+        projects.update(p["projectId"] for p in listed or [] if isinstance(p, dict) and p.get("projectId"))
+        folders = cloud.read("resource-manager", "folders", "list", f"--{parent_type}={parent_id}")
+        for folder in folders or []:
+            if not isinstance(folder, dict):
+                continue
+            state = folder.get("lifecycleState") or folder.get("state") or "ACTIVE"
+            if state == "ACTIVE" and str(folder.get("name", "")).startswith("folders/"):
+                parents.append(("folder", folder["name"].split("/", 1)[1]))
+    return sorted(projects)
+
+
+_DEFAULT_BUCKET = re.compile(r"/locations/([a-z][a-z0-9-]{1,30})/buckets/_Default\Z")
+
+
+def _log_location(cloud: Cloud, project: str, fallback: str) -> str:
+    """SEC-977: where *project*'s _Default bucket is; *fallback* when its buckets cannot be listed yet."""
+    for bucket in cloud.read("logging", "buckets", "list", f"--project={project}") or []:
+        found = _DEFAULT_BUCKET.search(str(bucket.get("name", ""))) if isinstance(bucket, dict) else None
+        if found:
+            return found.group(1)
+    return fallback
+
+
+def _plan_logs(bp: dict[str, Any], logs: dict[str, Any], cloud: Cloud, result: Plan, policy: Any, member: str,
                seen: set[tuple[str, str]], new_account: bool) -> None:
-    """SEC-965: the kubespace-logs view on _Default, then roles/logging.viewAccessor on it and on _AllLogs only."""
-    logs = bp["logs"]
+    """SEC-965: the kubespace-logs view on _Default, then roles/logging.viewAccessor on it and on _AllLogs only.
+
+    SEC-977: *logs* is one project's (:func:`log_views`), and *policy* that project's IAM policy.
+    """
     project, location = logs["project"], logs["location"]
     _plan_apis(cloud, result, project, ["logging.googleapis.com"], seen)
     where = ["--bucket=_Default", f"--location={location}", f"--project={project}"]
     view = cloud.read("logging", "views", "describe", logs["view_id"], *where)
     if view is None:
-        if result.changes and any("logging.googleapis.com" in c.args for c in result.changes):
+        if any("logging.googleapis.com" in c.args and f"--project={project}" in c.args for c in result.changes):
             bucket = {}  # The API is off: the bucket cannot be read yet, and Google always creates _Default.
         else:
             bucket = cloud.read("logging", "buckets", "describe", "_Default", f"--location={location}",
@@ -687,7 +731,10 @@ def _describe(bp: dict[str, Any], perimeter: str | None, out: Any) -> None:
     left_out = [g for g in FEATURE_GROUPS if g not in bp["feature_groups"]]
     print(f"  feature groups     {', '.join(bp['feature_groups']) or 'none, core roles only'}"
           + (f" (left out: {', '.join(left_out)})" if left_out else ""), file=out)
-    if bp.get("logs"):
+    if (bp.get("logs") or {}).get("scope"):
+        print(f"  log views          {LOG_VIEW_ID} on _Default and _AllLogs on _Required, in each project under the "
+              f"{bp['scope']['type']}", file=out)
+    elif bp.get("logs"):
         print(f"  log views          {LOG_VIEW_ID} on _Default and _AllLogs on _Required ({bp['logs']['location']})",
               file=out)
     print(f"  quota project      {bp['quota_project']}", file=out)

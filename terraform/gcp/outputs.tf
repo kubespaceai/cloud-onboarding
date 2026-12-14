@@ -20,6 +20,7 @@ output "kubespace_setup" {
     google_organization_iam_member.kubespace,
     google_service_account_iam_member.impersonation,
     google_project_iam_member.logs,
+    google_project_iam_member.scope_logs,
   ]
 }
 
