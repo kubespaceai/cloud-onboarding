@@ -47,6 +47,7 @@ MAX_FOLDERS = 500
 MAX_PROJECTS = 1000
 CODE = re.compile(r"ksp_[A-Z2-7]{26}\Z")
 SCOPE = re.compile(r"(organizations|folders)/([0-9]{1,20})\Z|projects/([a-z][a-z0-9-]{4,28}[a-z0-9])\Z")
+PROJECT_ID = re.compile(r"[a-z][a-z0-9-]{4,28}[a-z0-9]\Z")
 ENDPOINT_HOST = re.compile(r"([a-z0-9-]+\.)*kubespace\.ai\Z")
 # Never sent, whatever a field holds: access tokens, JWTs, private keys, API keys, key file fields.
 SECRET = re.compile(r"ya29\.|eyJ[A-Za-z0-9_-]{10,}\.|-----BEGIN|AIza[0-9A-Za-z_-]{20}|private_key|client_secret|"
@@ -344,10 +345,15 @@ def perimeters(reader: Reader, org_id: str | None, project_numbers: dict[str, st
     return {"items": items[:100]}
 
 
-def collect(scope: str, run: Runner = gcloud, now: Callable[[], datetime] | None = None) -> dict[str, Any]:
+def collect(scope: str, run: Runner = gcloud, now: Callable[[], datetime] | None = None,
+            run_project: str | None = None) -> dict[str, Any]:
+    """The summary of the scope. ``run_project`` (SEC-981): the project selected in Cloud Shell when the command
+    ran, named in an organisation or folder summary so Kubespace can propose it as the billed project."""
     match = SCOPE.fullmatch(scope)
     if not match:
         raise ValueError("scope must be organizations/<id>, folders/<id> or projects/<project-id>")
+    if run_project is not None and not PROJECT_ID.fullmatch(run_project):
+        raise ValueError("--run-project must be a project ID")
     kind = match.group(1) or "projects"
     ident = match.group(2) or match.group(3)
     reader = Reader(run)
@@ -363,7 +369,7 @@ def collect(scope: str, run: Runner = gcloud, now: Callable[[], datetime] | None
         "schema": SCHEMA,
         "generated_at": stamp,
         "scope": {"type": {"organizations": "organization", "folders": "folder", "projects": "project"}[kind],
-                  "id": ident},
+                  "id": ident, **({"run_project": run_project} if run_project and kind != "projects" else {})},
         "organization": organization,
         "folders": folders,
         "projects": projects,
@@ -442,6 +448,7 @@ def main(argv: list[str] | None = None, run: Runner = gcloud,
     parser.add_argument("--endpoint", help="the Kubespace address shown with your pairing code")
     parser.add_argument("--code", help="your single-use Kubespace pairing code")
     parser.add_argument("--dry-run", action="store_true", help="print the summary and send nothing")
+    parser.add_argument("--run-project", help="the project selected in Cloud Shell, for an organisation or folder")
     args = parser.parse_args(argv)
     if not args.dry_run:
         if not args.code or not CODE.fullmatch(args.code):
@@ -451,7 +458,7 @@ def main(argv: list[str] | None = None, run: Runner = gcloud,
         except ValueError as bad:
             parser.error(str(bad))
     try:
-        summary = collect(args.scope, run)
+        summary = collect(args.scope, run, run_project=args.run_project)
     except ValueError as bad:
         parser.error(str(bad))
     if any(SECRET.search(text) for text in strings(summary)):
