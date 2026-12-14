@@ -8,6 +8,8 @@ data "aws_caller_identity" "current" {}
 
 data "aws_region" "current" {}
 
+data "aws_partition" "current" {}
+
 locals {
   role_name = "KubespaceReadOnly"
   # The role trusts one Kubespace organization: AWS maps a Google service account token's
@@ -66,6 +68,36 @@ resource "aws_iam_role_policy" "kubespace_cloud_control_read" {
       ]
       Resource = "*"
     }]
+  })
+}
+
+# SEC-966 (ADR-045 §2.5 D2, option A): role.yaml's log read. FilterLogEvents (a log group) and
+# GetLogEvents (a log stream) in this account only, refused on any log group tagged
+# kubespace-exclude=true. No logs:StartQuery (Logs Insights) and no logs:Unmask. CloudTrail records
+# each read.
+resource "aws_iam_role_policy" "kubespace_log_read" {
+  name = "KubespaceLogRead"
+  role = aws_iam_role.kubespace_read_only.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "ReadLogEvents"
+        Effect = "Allow"
+        Action = ["logs:FilterLogEvents", "logs:GetLogEvents"]
+        Resource = [
+          "arn:${data.aws_partition.current.partition}:logs:*:${data.aws_caller_identity.current.account_id}:log-group:*",
+          "arn:${data.aws_partition.current.partition}:logs:*:${data.aws_caller_identity.current.account_id}:log-group:*:log-stream:*",
+        ]
+      },
+      {
+        Sid       = "SkipExcludedGroups"
+        Effect    = "Deny"
+        Action    = ["logs:FilterLogEvents", "logs:GetLogEvents"]
+        Resource  = "*"
+        Condition = { StringEqualsIgnoreCase = { "aws:ResourceTag/kubespace-exclude" = "true" } }
+      },
+    ]
   })
 }
 

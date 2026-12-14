@@ -45,6 +45,30 @@ Resources:
                   - s3:GetIntelligentTieringConfiguration
                   - s3:ListTagsForResource
                 Resource: "*"
+        # SEC-966 (ADR-045 §2.5 D2, option A): read log events, the one inline exception to the managed policies.
+        # Only FilterLogEvents (a log group) and GetLogEvents (a log stream); no logs:StartQuery, no logs:Unmask.
+        # Tag a log group kubespace-exclude=true and IAM refuses both reads on it. CloudTrail records each read.
+        - PolicyName: KubespaceLogRead
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadLogEvents
+                Effect: Allow
+                Action:
+                  - logs:FilterLogEvents
+                  - logs:GetLogEvents
+                Resource:
+                  - !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:*
+                  - !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:*:log-stream:*
+              - Sid: SkipExcludedGroups
+                Effect: Deny
+                Action:
+                  - logs:FilterLogEvents
+                  - logs:GetLogEvents
+                Resource: "*"
+                Condition:
+                  StringEqualsIgnoreCase:
+                    aws:ResourceTag/kubespace-exclude: "true"
 Outputs:
   RoleArn:
     Value: !GetAtt KubespaceReadOnly.Arn
