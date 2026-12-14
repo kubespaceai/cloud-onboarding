@@ -59,7 +59,7 @@ Any other shell works too, signed in with the AWS CLI v2. It needs `aws`,
 ```bash
 git clone --depth 1 --branch <release> https://github.com/kubespaceai/cloud-onboarding.git kubespace-preflight
 bash kubespace-preflight/aws/preflight.sh --scope organization \
-  --endpoint https://app.kubespace.ai/api/v1/cloud-org-scopes/gcp/preflight \
+  --endpoint https://app.kubespace.ai/api/v1/cloud-org-scopes/preflight \
   --code ksp_XXXXXXXXXXXXXXXXXXXXXXXXXX
 ```
 
