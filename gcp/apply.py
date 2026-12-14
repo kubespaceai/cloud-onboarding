@@ -80,6 +80,10 @@ OPT_IN_GROUPS = {
     # SEC-956 (ADR-045 amendment): Cloud Monitoring metric time series. Kubespace's setup card ticks it by default
     # and always names it. roles/monitoring.viewer reads metrics, never log entries.
     "metrics": ("m", ("roles/monitoring.viewer",), ("monitoring.googleapis.com",)),
+    # SEC-965 (ADR-045 §2.5): platform and application logs, read only through two log views of a project scope.
+    # Kubespace's setup card ticks it by default. It grants no project-wide role: roles/logging.viewAccessor is
+    # bound with a condition on each view's resource name (LOG_VIEW_*), never roles/logging.viewer.
+    "logs": ("l", (), ("logging.googleapis.com",)),
 }
 # PRO-3892: a core role an opt-in group's role contains, so the group grants that one in its place.
 REPLACED_ROLES = {"infraspace": ("roles/compute.networkViewer",)}
@@ -114,6 +118,21 @@ VPC_SC_SERVICES = (
     "iam.googleapis.com",
     "serviceusage.googleapis.com",
 )
+# SEC-965: the logs group's view on _Default, and the grant on it and on _Required's _AllLogs (admin activity audit
+# logs). A view filter allows one level of AND/OR, so it is a denylist: data access audit logs and load balancer
+# request logs never reach the view (ADR-045 §2.5 D1). As in terraform/gcp/main.tf (a test pins the two).
+LOG_VIEW_ID = "kubespace-logs"
+LOG_VIEW_FILTER = " AND ".join((
+    'NOT LOG_ID("cloudaudit.googleapis.com/data_access")',
+    'NOT LOG_ID("requests")',
+    'NOT LOG_ID("loadbalancing.googleapis.com/external_regional_requests")',
+    *(f'resource.type != "{t}"' for t in ("http_load_balancer", "http_external_regional_lb_rule",
+                                          "internal_http_lb_rule", "l4_proxy_rule", "tcp_ssl_proxy_rule",
+                                          "internal_network_lb_rule")),
+))
+LOG_VIEW_DESCRIPTION = "Kubespace log read: no data access audit logs, no load balancer request logs"
+LOG_VIEW_ROLE = "roles/logging.viewAccessor"
+LOG_DEFAULT_LOCATION = "global"
 PROVIDER_ID = "kubespace-org"
 READER_ACCOUNT_ID = "kubespace-reader"
 ISSUER = "https://accounts.google.com"
@@ -122,8 +141,8 @@ IMPERSONATION_ROLE = "roles/iam.workloadIdentityUser"
 
 _PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _CODE = re.compile(rf"({BLUEPRINT}|{BLUEPRINT_GROUPS})\.([pfo])\.([a-z0-9-]{{1,30}})\.(-|{_PROJECT})\."
-                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?n?v?m?))?\."
-                   r"([0-9a-f]{6})\Z")
+                   rf"(-|{_PROJECT})\.([0-9]{{6,19}})\.([a-z0-9-]{{4,32}})\.([0-9]{{6,32}})(?:\.(-|s?f?g?i?a?n?v?m?l?))?"
+                   r"(?:\.([a-z][a-z0-9-]{1,30}))?\.([0-9a-f]{6})\Z")
 _PROJECT_ID = re.compile(_PROJECT + r"\Z")
 _NUMERIC = re.compile(r"[0-9]{1,20}\Z")
 _PERIMETER = re.compile(r"accessPolicies/([0-9]{1,20})/servicePerimeters/([A-Za-z0-9_]{1,50})\Z")
@@ -145,7 +164,8 @@ def decode(code: str) -> dict[str, Any]:
     ``-`` for the quota project means the scope's project; for the pool project, the quota project.
     A ``kgb2`` code adds ``.<groups>`` before the check: the letters of the feature groups chosen, in
     the order of :data:`FEATURE_GROUPS` then :data:`OPT_IN_GROUPS`, or ``-`` for the core roles only.
-    Only a kgb2 code grants an opt-in group.
+    Only a kgb2 code grants an opt-in group. SEC-965: with ``l`` (logs), a ``.<location>`` part may follow the
+    letters: the location of the project's ``_Default`` bucket, when it is not ``global``.
     """
     match = _CODE.fullmatch(code.strip())
     if match is None:
@@ -153,8 +173,11 @@ def decode(code: str) -> dict[str, Any]:
     body, check = code.strip().rsplit(".", 1)
     if checksum(body) != check:
         raise ValueError("the blueprint code's checksum does not match: copy it again from the setup card")
-    version, kind_letter, scope_id, quota, pool_project, number, pool_id, subject, letters, _ = match.groups()
+    version, kind_letter, scope_id, quota, pool_project, number, pool_id, subject, letters, location, _ = \
+        match.groups()
     if (version == BLUEPRINT_GROUPS) != (letters is not None) or letters == "":
+        raise ValueError("this is not a Kubespace blueprint code: copy it again from the setup card")
+    if location is not None and "l" not in letters:
         raise ValueError("this is not a Kubespace blueprint code: copy it again from the setup card")
     groups = [g for g, (letter, _, _) in FEATURE_GROUPS.items() if letters is None or letter in letters]
     left_out = [g for g in FEATURE_GROUPS if g not in groups]
@@ -178,6 +201,11 @@ def decode(code: str) -> dict[str, Any]:
             raise ValueError("a folder or organization code names its quota project")
     pool_project = quota if pool_project == "-" else pool_project
     reader = f"{READER_ACCOUNT_ID}@{pool_project}.iam.gserviceaccount.com"
+    logs = None
+    if "logs" in opt_in:
+        if kind != "project":
+            raise ValueError("the logs group applies to a project scope only")
+        logs = log_views(scope_id, location or LOG_DEFAULT_LOCATION)
     member = (f"principal://iam.googleapis.com/projects/{number}/locations/global/"
               f"workloadIdentityPools/{pool_id}/subject/{subject}")
     return {
@@ -194,11 +222,30 @@ def decode(code: str) -> dict[str, Any]:
         "apis": {"pool_project": list(POOL_APIS),
                  "quota_project": [a for a in READ_APIS if a not in left_out_apis] + opt_in_apis},
         "vpc_sc": {"identity": f"serviceAccount:{reader}", "services": list(VPC_SC_SERVICES)},
+        "logs": logs,
     }
 
 
+def log_views(project: str, location: str) -> dict[str, Any]:
+    """SEC-965: the logs group's view, and the two views the reader may read, each with its grant condition."""
+    default = f"projects/{project}/locations/{location}/buckets/_Default"
+    return {
+        "project": project, "location": location, "bucket": default, "view_id": LOG_VIEW_ID,
+        "filter": LOG_VIEW_FILTER,
+        "grants": [
+            {"view": f"{default}/views/{LOG_VIEW_ID}", "title": "kubespace-logs"},
+            {"view": f"projects/{project}/locations/{location}/buckets/_Required/views/_AllLogs",
+             "title": "kubespace-audit-activity"},
+        ],
+    }
+
+
+def log_condition(view: str) -> str:
+    return f'resource.name == "{view}"'
+
+
 def encode(scope_type: str, scope_id: str, quota: str, pool_project: str, number: str, pool_id: str,
-           subject: str, feature_groups: list[str] | None = None) -> str:
+           subject: str, feature_groups: list[str] | None = None, log_location: str | None = None) -> str:
     """The code for a blueprint; Kubespace builds the same string (tests pin both sides).
 
     ``feature_groups`` None or all four is a kgb1 code, as before; any other choice, including an
@@ -215,6 +262,8 @@ def encode(scope_type: str, scope_id: str, quota: str, pool_project: str, number
             raise ValueError(f"unknown feature groups: {', '.join(sorted(unknown))}")
         parts[0] = BLUEPRINT_GROUPS
         parts.append("".join(every[g][0] for g in every if g in feature_groups) or "-")
+        if "logs" in feature_groups and log_location not in (None, LOG_DEFAULT_LOCATION):
+            parts.append(log_location)
     body = ".".join(parts)
     return f"{body}.{checksum(body)}"
 
@@ -458,10 +507,63 @@ def plan(bp: dict[str, Any], cloud: Cloud, perimeter: str | None = None) -> Plan
                                          after_account_create=account is None))
 
     _plan_apis(cloud, result, bp["quota_project"], bp["apis"]["quota_project"], seen)
+    if bp.get("logs"):
+        _plan_logs(bp, cloud, result, policy, member, seen, account is None)
 
     if perimeter:
         _plan_perimeter(bp, cloud, result, perimeter)
     return result
+
+
+def _has_conditional(policy: Any, role: str, member: str, expression: str) -> bool:
+    """A binding of *role* for *member* whose condition is exactly *expression*."""
+    for binding in (policy or {}).get("bindings", []) or []:
+        condition = binding.get("condition") or {}
+        if binding.get("role") == role and condition.get("expression") == expression \
+                and member in binding.get("members", []):
+            return True
+    return False
+
+
+def _plan_logs(bp: dict[str, Any], cloud: Cloud, result: Plan, policy: Any, member: str,
+               seen: set[tuple[str, str]], new_account: bool) -> None:
+    """SEC-965: the kubespace-logs view on _Default, then roles/logging.viewAccessor on it and on _AllLogs only."""
+    logs = bp["logs"]
+    project, location = logs["project"], logs["location"]
+    _plan_apis(cloud, result, project, ["logging.googleapis.com"], seen)
+    where = ["--bucket=_Default", f"--location={location}", f"--project={project}"]
+    view = cloud.read("logging", "views", "describe", logs["view_id"], *where)
+    if view is None:
+        if result.changes and any("logging.googleapis.com" in c.args for c in result.changes):
+            bucket = {}  # The API is off: the bucket cannot be read yet, and Google always creates _Default.
+        else:
+            bucket = cloud.read("logging", "buckets", "describe", "_Default", f"--location={location}",
+                                f"--project={project}")
+        if bucket is None:
+            raise GcloudError(["logging", "buckets", "describe", "_Default", f"--location={location}"],
+                              "log_bucket_location",
+                              f"the _Default log bucket of {project} is not in {location}")
+        result.changes.append(Change(f"create log view {logs['view_id']} on _Default in {project} (no data access "
+                                     "audit logs, no load balancer request logs)",
+                                     ["logging", "views", "create", logs["view_id"], *where,
+                                      f"--log-filter={logs['filter']}", f"--description={LOG_VIEW_DESCRIPTION}"]))
+    elif view.get("filter") != logs["filter"]:
+        result.changes.append(Change(f"set log view {logs['view_id']} to the Kubespace filter",
+                                     ["logging", "views", "update", logs["view_id"], *where,
+                                      f"--log-filter={logs['filter']}"]))
+    else:
+        result.unchanged.append(f"log view {logs['view_id']} on _Default in {project}")
+    for grant in logs["grants"]:
+        expression = log_condition(grant["view"])
+        name = grant["view"].split("/buckets/", 1)[1]
+        if _has_conditional(policy, LOG_VIEW_ROLE, member, expression):
+            result.unchanged.append(f"{LOG_VIEW_ROLE} on log view {name}")
+        else:
+            result.changes.append(Change(f"grant {LOG_VIEW_ROLE} on log view {name} only to {bp['reader']}",
+                                         ["projects", "add-iam-policy-binding", project, f"--member={member}",
+                                          f"--role={LOG_VIEW_ROLE}",
+                                          f"--condition=expression={expression},title={grant['title']}"],
+                                         after_account_create=new_account))
 
 
 def _plan_perimeter(bp: dict[str, Any], cloud: Cloud, result: Plan, perimeter: str) -> None:
@@ -567,6 +669,9 @@ _HELP = {
     "vpc_sc_blocked": "A VPC Service Controls perimeter refused Cloud Shell, which is outside every perimeter. "
                       "Run this from a host inside the perimeter's access level, or use the Terraform route.",
     "not_found": "Check the scope and project on the Kubespace setup card.",
+    "log_bucket_location": "Your project's _Default log bucket is in another location. Set its location on the "
+                           "Kubespace setup card (gcloud logging buckets list shows it), copy the new code and run "
+                           "this again.",
 }
 
 
@@ -582,6 +687,9 @@ def _describe(bp: dict[str, Any], perimeter: str | None, out: Any) -> None:
     left_out = [g for g in FEATURE_GROUPS if g not in bp["feature_groups"]]
     print(f"  feature groups     {', '.join(bp['feature_groups']) or 'none, core roles only'}"
           + (f" (left out: {', '.join(left_out)})" if left_out else ""), file=out)
+    if bp.get("logs"):
+        print(f"  log views          {LOG_VIEW_ID} on _Default and _AllLogs on _Required ({bp['logs']['location']})",
+              file=out)
     print(f"  quota project      {bp['quota_project']}", file=out)
     print(f"  VPC-SC perimeter   {perimeter or 'none (add --vpc-sc-perimeter if one surrounds the scope)'}", file=out)
     print("", file=out)

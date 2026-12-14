@@ -52,17 +52,21 @@ locals {
   # VM Manager's OS inventory, patch jobs and vulnerability reports.
   # SEC-956: metrics reads Cloud Monitoring metric time series, never log entries. Kubespace's setup ticks it by
   # default and always lists it.
+  # SEC-965: logs grants no project-wide role. It creates the kubespace-logs view on _Default and binds
+  # roles/logging.viewAccessor on that view and on _Required's _AllLogs only (google_project_iam_member.logs).
   opt_in_group_roles = {
     audit_log       = ["roles/logging.viewer"]
     infraspace      = ["roles/browser", "roles/compute.viewer", "roles/dns.reader"]
     guest_inventory = ["roles/osconfig.viewer"]
     metrics         = ["roles/monitoring.viewer"]
+    logs            = []
   }
   opt_in_group_apis = {
     audit_log       = ["logging.googleapis.com"]
     infraspace      = ["dns.googleapis.com"]
     guest_inventory = ["osconfig.googleapis.com"]
     metrics         = ["monitoring.googleapis.com"]
+    logs            = ["logging.googleapis.com"]
   }
   # A core role an opt-in group's role contains: the group grants that one in its place.
   replaced_group_roles = {
@@ -113,6 +117,22 @@ locals {
   ]) : null
 
   member = local.customer_pool ? "serviceAccount:${local.reader_email}" : "serviceAccount:${var.org_service_account}"
+
+  # SEC-965 (ADR-045 §2.5): the logs group, on a project scope. A view filter allows one level of AND/OR, so it is
+  # a denylist: data access audit logs and load balancer request logs never reach the view. As in gcp/apply.py.
+  logs        = contains(var.feature_groups, "logs") && var.scope_type == "project"
+  log_view_id = "kubespace-logs"
+  log_buckets = "projects/${var.scope_id}/locations/${var.log_bucket_location}/buckets"
+  log_view_filter = join(" AND ", concat([
+    "NOT LOG_ID(\"cloudaudit.googleapis.com/data_access\")",
+    "NOT LOG_ID(\"requests\")",
+    "NOT LOG_ID(\"loadbalancing.googleapis.com/external_regional_requests\")",
+    ], [for t in ["http_load_balancer", "http_external_regional_lb_rule", "internal_http_lb_rule", "l4_proxy_rule",
+  "tcp_ssl_proxy_rule", "internal_network_lb_rule"] : "resource.type != \"${t}\""]))
+  log_grants = local.logs ? {
+    kubespace-logs           = "${local.log_buckets}/_Default/views/${local.log_view_id}"
+    kubespace-audit-activity = "${local.log_buckets}/_Required/views/_AllLogs"
+  } : {}
 
   # The services the VPC Service Controls ingress rule admits kubespace-reader to.
   vpc_sc_services = [
@@ -212,6 +232,45 @@ resource "google_organization_iam_member" "kubespace" {
   member = local.member
 
   depends_on = [google_service_account.reader]
+}
+
+# --- Log views (SEC-965) -------------------------------------------------------------------
+
+resource "google_project_service" "logging" {
+  count = local.logs ? 1 : 0
+
+  project            = var.scope_id
+  service            = "logging.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_logging_log_view" "kubespace" {
+  count = local.logs ? 1 : 0
+
+  parent      = "projects/${var.scope_id}"
+  location    = var.log_bucket_location
+  bucket      = "${local.log_buckets}/_Default"
+  name        = local.log_view_id
+  description = "Kubespace log read: no data access audit logs, no load balancer request logs"
+  filter      = local.log_view_filter
+
+  depends_on = [google_project_service.logging]
+}
+
+# roles/logging.viewAccessor on each view only: the condition names the view's resource name.
+resource "google_project_iam_member" "logs" {
+  for_each = local.log_grants
+
+  project = var.scope_id
+  role    = "roles/logging.viewAccessor"
+  member  = local.member
+
+  condition {
+    title      = each.key
+    expression = "resource.name == \"${each.value}\""
+  }
+
+  depends_on = [google_service_account.reader, google_logging_log_view.kubespace]
 }
 
 # --- APIs on the quota project --------------------------------------------------------------

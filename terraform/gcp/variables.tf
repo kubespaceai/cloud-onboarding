@@ -117,14 +117,31 @@ variable "quota_project_id" {
 }
 
 variable "feature_groups" {
-  description = "The optional feature groups Kubespace reads, besides the core roles it always needs: supply_chain (Artifact Registry, Binary Authorization, Cloud Build, Cloud Deploy), fleet (GKE Hub), governance (Org Policy), secrets_inventory (Secret Manager names and metadata). All four by default. A group left out grants none of its roles and enables none of its APIs. Opt-in, never in the default, granted only when listed: audit_log (roles/logging.viewer and the Cloud Logging API); infraspace (roles/compute.viewer in place of roles/compute.networkViewer, roles/dns.reader and roles/browser, and the Cloud DNS API); guest_inventory (roles/osconfig.viewer and the OS Config API); metrics (roles/monitoring.viewer and the Cloud Monitoring API)."
+  description = "The optional feature groups Kubespace reads, besides the core roles it always needs: supply_chain (Artifact Registry, Binary Authorization, Cloud Build, Cloud Deploy), fleet (GKE Hub), governance (Org Policy), secrets_inventory (Secret Manager names and metadata). All four by default. A group left out grants none of its roles and enables none of its APIs. Opt-in, never in the default, granted only when listed: audit_log (roles/logging.viewer and the Cloud Logging API); infraspace (roles/compute.viewer in place of roles/compute.networkViewer, roles/dns.reader and roles/browser, and the Cloud DNS API); guest_inventory (roles/osconfig.viewer and the OS Config API); metrics (roles/monitoring.viewer and the Cloud Monitoring API); logs (a project scope only: the kubespace-logs view on _Default, which leaves out data access audit logs and load balancer request logs, and roles/logging.viewAccessor on that view and on _Required's _AllLogs only, never roles/logging.viewer)."
   type        = list(string)
   default     = ["supply_chain", "fleet", "governance", "secrets_inventory"]
   nullable    = false
 
   validation {
-    condition     = alltrue([for group in var.feature_groups : contains(["supply_chain", "fleet", "governance", "secrets_inventory", "audit_log", "infraspace", "guest_inventory", "metrics"], group)])
-    error_message = "feature_groups lists some of supply_chain, fleet, governance, secrets_inventory, audit_log, infraspace, guest_inventory and metrics."
+    condition     = alltrue([for group in var.feature_groups : contains(["supply_chain", "fleet", "governance", "secrets_inventory", "audit_log", "infraspace", "guest_inventory", "metrics", "logs"], group)])
+    error_message = "feature_groups lists some of supply_chain, fleet, governance, secrets_inventory, audit_log, infraspace, guest_inventory, metrics and logs."
+  }
+
+  validation {
+    condition     = !contains(var.feature_groups, "logs") || var.scope_type == "project"
+    error_message = "The logs group applies to a project scope only."
+  }
+}
+
+variable "log_bucket_location" {
+  description = "With the logs group: the location of the project's _Default log bucket (gcloud logging buckets list shows it). global unless your organisation stores logs in a region."
+  type        = string
+  default     = "global"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,30}$", var.log_bucket_location))
+    error_message = "log_bucket_location is a Google Cloud location, such as global or europe-west1."
   }
 }
 

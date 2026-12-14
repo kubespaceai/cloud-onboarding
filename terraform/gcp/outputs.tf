@@ -12,12 +12,14 @@ output "kubespace_setup" {
     display_name        = var.display_name
     pool_project_id     = var.pool_project_id
     pool_project_number = var.pool_project_number
+    log_location        = local.logs ? var.log_bucket_location : null
   } : k => v if v != null }, length(setsubtract(["supply_chain", "fleet", "governance", "secrets_inventory"], var.feature_groups)) == 0 && length(local.opted_in) == 0 ? {} : { feature_groups = sort(distinct(var.feature_groups)) })
   depends_on = [
     google_project_iam_member.kubespace,
     google_folder_iam_member.kubespace,
     google_organization_iam_member.kubespace,
     google_service_account_iam_member.impersonation,
+    google_project_iam_member.logs,
   ]
 }
 

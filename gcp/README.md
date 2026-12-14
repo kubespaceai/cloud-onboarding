@@ -79,7 +79,13 @@ granted only when the letter is there; a `kgb1` code never grants it. Three more
 opt-in letters follow it: `n` the InfraSpace read group, which Kubespace's
 setup card ticks by default, `v` guest inventory (VM Manager), and `m` metrics
 (Monitoring Viewer and the Cloud Monitoring API), which the setup card also
-ticks by default. The script
+ticks by default, and `l` logs, also ticked by default, for a project only. Logs
+creates the log view `kubespace-logs` on the project's `_Default` bucket and
+grants Logs View Accessor on that view and on `_Required`'s `_AllLogs` view only,
+each with an IAM condition on the view's name, never Logs Viewer on the project.
+The view leaves out data access audit logs and load balancer request logs. When
+the `_Default` bucket is not in `global`, its location follows the letters in
+the code. The script
 then grants the four core roles and only those groups' roles, and enables only
 the APIs those roles use. The Terraform module takes the same choice as
 `feature_groups`.
@@ -108,6 +114,7 @@ None of them reads object contents, and none is `roles/viewer`.
 | `roles/browser` | infraspace | The project hierarchy, on a project connection too |
 | `roles/osconfig.viewer` | guest_inventory | VM Manager's OS inventory, patch jobs and vulnerability reports |
 | `roles/monitoring.viewer` | metrics | Cloud Monitoring metric time series, never log entries |
+| `roles/logging.viewAccessor` | logs | Log entries in the `kubespace-logs` and `_AllLogs` views only, through a condition on each view's name |
 
 A project connection reads that project only. To see a whole estate, connect
 the folder or organization.
