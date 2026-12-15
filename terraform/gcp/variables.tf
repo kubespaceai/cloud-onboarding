@@ -183,3 +183,14 @@ variable "log_projects" {
     error_message = "log_projects is for the logs group on a folder or organization scope; a project scope uses log_bucket_location."
   }
 }
+
+variable "billing_account_id" {
+  description = "Optional (module 1.22): the Cloud Billing account the scope's projects bill to. Kubespace's reader then holds roles/billing.viewer on it, to read the account's currency, so a planned cluster's cost is in your currency. Needs a billing account administrator. Leave null and costs are list prices in US dollars."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.billing_account_id == null || can(regex("^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$", var.billing_account_id))
+    error_message = "billing_account_id is a billing account ID, such as 012345-6789AB-CDEF01."
+  }
+}

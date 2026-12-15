@@ -151,6 +151,21 @@ Deny then refuses both reads on it. CloudTrail records each read as a `FilterLog
 event by `KubespaceReadOnly`. To add the policy to an existing connection, raise the release in your module
 call and apply.
 
+### Prices for planned clusters (module 1.22)
+
+Since module 1.22 `KubespaceReadOnly` also holds the inline policy `KubespacePriceListRead`, in this account and in
+every StackSet account: `pricing:GetProducts`, the AWS Price List Query API. It returns AWS's public on-demand
+prices only, never data of your account, and Price List has no resource-level permissions, so its resource is `*`.
+Kubespace reads the EC2 price of a planned EKS node group's instance type, so the plan shows its monthly cost.
+
+For Google Cloud, set `billing_account_id` to the billing account the scope's projects bill to. The module then
+grants Kubespace's identity `roles/billing.viewer` on that account and enables the Cloud Billing API on the quota
+project, so a planned GKE cluster's cost is in the account's currency. The grant needs a billing account
+administrator. Without it, costs are Google's list prices in US dollars.
+
+To add either to an existing connection, raise the release in your module call and apply. Until you do, the plan
+says the cost is a list price, or why there is none, and that the connection needs the update.
+
 ### AWS EKS write role (module 1.9)
 
 `terraform/aws/eks-write` adds the role `KubespaceEksWrite`, which Kubespace assumes only from its

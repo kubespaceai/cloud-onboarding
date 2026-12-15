@@ -101,6 +101,23 @@ resource "aws_iam_role_policy" "kubespace_log_read" {
   })
 }
 
+# PRO-4533: role.yaml's price read. The AWS Price List Query API's public on-demand prices, so Kubespace can say
+# what a planned EKS node group costs. Price List has no resource-level permissions, so the resource is "*"; it
+# returns AWS's published prices only, never anything of this account.
+resource "aws_iam_role_policy" "kubespace_price_list_read" {
+  name = "KubespacePriceListRead"
+  role = aws_iam_role.kubespace_read_only.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "ReadPriceList"
+      Effect   = "Allow"
+      Action   = ["pricing:GetProducts"]
+      Resource = "*"
+    }]
+  })
+}
+
 resource "aws_cloudformation_stack_set" "kubespace_read_only" {
   count = local.organization ? 1 : 0
 

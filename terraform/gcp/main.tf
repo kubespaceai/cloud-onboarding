@@ -358,6 +358,29 @@ resource "google_project_service" "read" {
   disable_on_destroy = false
 }
 
+# --- Optional billing account currency (module 1.22) -----------------------------------------
+
+# PRO-4533: roles/billing.viewer on the billing account lets Kubespace read its currency (billingAccounts.get), so a
+# planned cluster's cost is in your currency. The role also shows the account's projects and billing data in the
+# console's reports; Kubespace reads the account's currency only. Cloud Billing API calls bill the quota project.
+resource "google_billing_account_iam_member" "currency" {
+  count = var.billing_account_id == null ? 0 : 1
+
+  billing_account_id = var.billing_account_id
+  role               = "roles/billing.viewer"
+  member             = local.member
+
+  depends_on = [google_service_account.reader]
+}
+
+resource "google_project_service" "billing" {
+  count = var.billing_account_id == null ? 0 : 1
+
+  project            = local.quota_project
+  service            = "cloudbilling.googleapis.com"
+  disable_on_destroy = false
+}
+
 # --- Optional VPC Service Controls ingress rule ---------------------------------------------
 
 # Admits kubespace-reader only, to the read services only. The token exchange and impersonation

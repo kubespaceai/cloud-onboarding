@@ -69,6 +69,17 @@ Resources:
                 Condition:
                   StringEqualsIgnoreCase:
                     aws:ResourceTag/kubespace-exclude: "true"
+        # PRO-4533: AWS's public on-demand prices (Price List Query API), so Kubespace can say what a planned EKS
+        # node group costs. Price List has no resource-level permissions; it returns no data of this account.
+        - PolicyName: KubespacePriceListRead
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadPriceList
+                Effect: Allow
+                Action:
+                  - pricing:GetProducts
+                Resource: "*"
 Outputs:
   RoleArn:
     Value: !GetAtt KubespaceReadOnly.Arn
