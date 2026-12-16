@@ -89,6 +89,16 @@ connects in to your network. They do need:
 When you add each cluster to Fleet, mark it as inside the perimeter, so its
 bundle includes these steps.
 
+**Costs in your bill's currency (optional).** Kubespace prices a planned
+cluster at Google's list prices in US dollars. To see the price in your Cloud
+Billing account's currency, add `--billing-account`: the script grants
+`kubespace-reader` `roles/billing.viewer` on the quota project's billing
+account (or on the account whose ID follows the option, such as
+`--billing-account 012345-6789AB-CDEF01`) and enables the Cloud Billing API in
+the quota project. A Billing Account Administrator on that account must run it.
+Kubespace reads the account's currency only. Leave it out and the connection
+still works.
+
 To see the changes and the exact `gcloud` commands without making them, add
 `--dry-run`.
 

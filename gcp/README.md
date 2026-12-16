@@ -136,7 +136,12 @@ bash kubespace-onboarding/gcp/apply.sh --code kgb1.f.123456789012.my-quota-proje
 
 Options: `--vpc-sc-perimeter accessPolicies/<number>/servicePerimeters/<name>`
 adds the ingress rule for `kubespace-reader` to that perimeter, keeping its
-other rules. `--dry-run` prints the changes and the exact `gcloud` commands
+other rules. `--billing-account [ID]` grants `kubespace-reader`
+`roles/billing.viewer` on the quota project's Cloud Billing account (or the
+account `ID`) and enables the Cloud Billing API in the quota project, so
+Kubespace prices planned clusters in your bill's currency; it needs a Billing
+Account Administrator on that account (module 1.22's `billing_account_id`).
+Without it, prices are list prices in US dollars. `--dry-run` prints the changes and the exact `gcloud` commands
 and makes none. `--yes` applies without asking.
 
 **Private GKE clusters in that perimeter.** The ingress rule covers Kubespace's

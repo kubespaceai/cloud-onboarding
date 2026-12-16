@@ -12,7 +12,10 @@ objects as the Terraform module in ``terraform/gcp`` (a test pins the two togeth
 - Kubespace's read roles for the reader on the scope (project, folder or organization);
 - the APIs Kubespace's read calls use, enabled in the quota project;
 - optionally, with ``--vpc-sc-perimeter``, an ingress rule that admits the reader only, to the read
-  services only.
+  services only;
+- optionally, with ``--billing-account`` (module 1.22's ``billing_account_id``), ``roles/billing.viewer`` for the
+  reader on the Cloud Billing account, and the Cloud Billing API in the quota project, so Kubespace prices a
+  planned cluster in your bill's currency. It needs a Billing Account Administrator on that account.
 
 It reads first and prints what is missing, asks, then creates only that and prints each change.
 Nothing is ever removed or replaced (a pool or provider you revoked is undeleted), and running it again
@@ -138,6 +141,12 @@ READER_ACCOUNT_ID = "kubespace-reader"
 ISSUER = "https://accounts.google.com"
 MAPPING = {"google.subject": "assertion.sub"}
 IMPERSONATION_ROLE = "roles/iam.workloadIdentityUser"
+# PRO-4536: the optional billing step, as module 1.22's billing_account_id in terraform/gcp/main.tf (a test pins the
+# two). The reader reads the account's currency (billingAccounts.get); the API is enabled in the quota project.
+BILLING_ROLE = "roles/billing.viewer"
+BILLING_API = "cloudbilling.googleapis.com"
+# --billing-account with no ID: the quota project's billing account.
+BILLING_OF_QUOTA_PROJECT = "quota-project"
 
 _PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _CODE = re.compile(rf"({BLUEPRINT}|{BLUEPRINT_GROUPS})\.([pfo])\.([a-z0-9-]{{1,30}})\.(-|{_PROJECT})\."
@@ -146,6 +155,7 @@ _CODE = re.compile(rf"({BLUEPRINT}|{BLUEPRINT_GROUPS})\.([pfo])\.([a-z0-9-]{{1,3
 _PROJECT_ID = re.compile(_PROJECT + r"\Z")
 _NUMERIC = re.compile(r"[0-9]{1,20}\Z")
 _PERIMETER = re.compile(r"accessPolicies/([0-9]{1,20})/servicePerimeters/([A-Za-z0-9_]{1,50})\Z")
+_BILLING_ACCOUNT = re.compile(r"[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}\Z")
 _KIND = {"p": "project", "f": "folder", "o": "organization"}
 
 Runner = Callable[[list[str]], tuple[int, str, str]]
@@ -418,7 +428,7 @@ def _read_account(cloud: Cloud, reader: str, project: str) -> Any:
         return None
 
 
-def plan(bp: dict[str, Any], cloud: Cloud, perimeter: str | None = None) -> Plan:
+def plan(bp: dict[str, Any], cloud: Cloud, perimeter: str | None = None, billing_account: str | None = None) -> Plan:
     """What already matches and what is missing. Reads only."""
     result = Plan()
     pool, reader = bp["pool"], bp["reader"]
@@ -519,7 +529,37 @@ def plan(bp: dict[str, Any], cloud: Cloud, perimeter: str | None = None) -> Plan
 
     if perimeter:
         _plan_perimeter(bp, cloud, result, perimeter)
+    if billing_account:
+        _plan_billing(bp, cloud, result, billing_account, seen, account is None)
     return result
+
+
+def billing_account_of(cloud: Cloud, project: str) -> str:
+    """The ID of the Cloud Billing account *project* bills to. Raises when it has none."""
+    found = cloud.read("billing", "projects", "describe", project) or {}
+    name = str(found.get("billingAccountName") or "")
+    account = name.removeprefix("billingAccounts/")
+    if not found.get("billingEnabled") or not _BILLING_ACCOUNT.fullmatch(account):
+        raise GcloudError(["billing", "projects", "describe", project], "no_billing_account",
+                          f"project {project} has no billing account")
+    return account
+
+
+def _plan_billing(bp: dict[str, Any], cloud: Cloud, result: Plan, billing_account: str,
+                  planned: set[tuple[str, str]], new_account: bool) -> None:
+    """PRO-4536: roles/billing.viewer for the reader on the billing account, and the Cloud Billing API in the quota
+    project, so Kubespace reads the account's currency. Nothing else on the account changes."""
+    account = billing_account_of(cloud, bp["quota_project"]) if billing_account == BILLING_OF_QUOTA_PROJECT \
+        else billing_account
+    _plan_apis(cloud, result, bp["quota_project"], [BILLING_API], planned)
+    member = f"serviceAccount:{bp['reader']}"
+    policy = cloud.read("billing", "accounts", "get-iam-policy", account)
+    if _has(policy, BILLING_ROLE, member):
+        result.unchanged.append(f"{BILLING_ROLE} on billing account {account}")
+        return
+    result.changes.append(Change(f"grant {BILLING_ROLE} on billing account {account} to {bp['reader']}",
+                                 ["billing", "accounts", "add-iam-policy-binding", account, f"--member={member}",
+                                  f"--role={BILLING_ROLE}"], after_account_create=new_account))
 
 
 def _has_conditional(policy: Any, role: str, member: str, expression: str) -> bool:
@@ -709,7 +749,11 @@ _HELP = {
     "permission_denied": "Your account may not do this. You need, on the scope and on project P: Service Usage "
                          "Admin, Workload Identity Pool Admin, Service Account Admin and the IAM admin role of "
                          "the scope (Project IAM Admin, Folder IAM Admin or Organization Administrator); for a "
-                         "perimeter, Access Context Manager Editor.",
+                         "perimeter, Access Context Manager Editor; for --billing-account, Billing Account "
+                         "Administrator on that account. Without --billing-account, Kubespace still connects and "
+                         "prices planned clusters at list prices in US dollars.",
+    "no_billing_account": "The quota project bills to no Cloud Billing account. Pass the account's ID: "
+                          "--billing-account 012345-6789AB-CDEF01, or leave the option out.",
     "vpc_sc_blocked": "A VPC Service Controls perimeter refused Cloud Shell, which is outside every perimeter. "
                       "Run this from a host inside the perimeter's access level, or use the Terraform route.",
     "not_found": "Check the scope and project on the Kubespace setup card.",
@@ -719,7 +763,7 @@ _HELP = {
 }
 
 
-def _describe(bp: dict[str, Any], perimeter: str | None, out: Any) -> None:
+def _describe(bp: dict[str, Any], perimeter: str | None, out: Any, billing_account: str | None = None) -> None:
     pool = bp["pool"]
     print("Blueprint from your Kubespace setup code:", file=out)
     print(f"  scope              {bp['scope']['type']} {bp['scope']['id']}", file=out)
@@ -739,6 +783,11 @@ def _describe(bp: dict[str, Any], perimeter: str | None, out: Any) -> None:
               file=out)
     print(f"  quota project      {bp['quota_project']}", file=out)
     print(f"  VPC-SC perimeter   {perimeter or 'none (add --vpc-sc-perimeter if one surrounds the scope)'}", file=out)
+    billing = ("the quota project's" if billing_account == BILLING_OF_QUOTA_PROJECT else billing_account) \
+        if billing_account else None
+    print(f"  billing account    {billing} ({BILLING_ROLE}: costs in your bill's currency)" if billing else
+          "  billing account    none: costs are list prices in US dollars (a Billing Account Administrator adds "
+          "--billing-account for your currency)", file=out)
     print("", file=out)
 
 
@@ -748,6 +797,9 @@ def main(argv: list[str] | None = None, run: Runner = gcloud, answer: Callable[[
     parser = argparse.ArgumentParser(description="Apply Kubespace's keyless read-only access from a blueprint code.")
     parser.add_argument("--code", required=True, help="the blueprint code on your Kubespace setup card (kgb1....)")
     parser.add_argument("--vpc-sc-perimeter", help="accessPolicies/<number>/servicePerimeters/<name> around the scope")
+    parser.add_argument("--billing-account", nargs="?", const=BILLING_OF_QUOTA_PROJECT, metavar="ID",
+                        help="grant the reader roles/billing.viewer on this Cloud Billing account (alone: the quota "
+                             "project's), so costs are in your bill's currency; needs Billing Account Administrator")
     parser.add_argument("--dry-run", action="store_true", help="print what would change, with the commands; change nothing")
     parser.add_argument("--yes", action="store_true", help="apply without asking")
     args = parser.parse_args(argv)
@@ -755,14 +807,17 @@ def main(argv: list[str] | None = None, run: Runner = gcloud, answer: Callable[[
         bp = decode(args.code)
         if args.vpc_sc_perimeter and not _PERIMETER.fullmatch(args.vpc_sc_perimeter):
             raise ValueError("--vpc-sc-perimeter is accessPolicies/<number>/servicePerimeters/<name>")
+        if args.billing_account not in (None, BILLING_OF_QUOTA_PROJECT) \
+                and not _BILLING_ACCOUNT.fullmatch(args.billing_account):
+            raise ValueError("--billing-account is a billing account ID, such as 012345-6789AB-CDEF01")
     except ValueError as bad:
         print(f"Refusing: {bad}. Nothing was changed.", file=out)
         return 2
-    _describe(bp, args.vpc_sc_perimeter, out)
+    _describe(bp, args.vpc_sc_perimeter, out, args.billing_account)
     cloud = Cloud(run)
     print("Checking what already exists (read-only)...", file=out)
     try:
-        result = plan(bp, cloud, args.vpc_sc_perimeter)
+        result = plan(bp, cloud, args.vpc_sc_perimeter, args.billing_account)
     except GcloudError as failed:
         print(f"Could not read: gcloud {shlex.join(failed.args_)} ({failed.reason}).", file=out)
         print(_HELP.get(failed.reason, failed.stderr.strip()[:300]), file=out)
