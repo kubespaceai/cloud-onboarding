@@ -32,7 +32,14 @@ For the scope you name (`directory`, `managementGroups/<id>` or
   roles (`Microsoft.Authorization/roleAssignments/write`) and creating the
   identity (resource group, user-assigned identity and federated credential
   writes). Kubespace tells you which of these is missing and where. Nobody has
-  rights at the tenant root group by default, not even a Global Administrator.
+  rights at the tenant root group by default, not even a Global Administrator;
+- the deny assignments at or above the same scopes (managed applications,
+  Blueprints and deployment stacks create them), as
+  `GET {scope}/providers/Microsoft.Authorization/denyAssignments` returns them.
+  Only those that deny one of the actions above are sent: the assignment's id
+  and scope, the matching action patterns, and whether it applies to you. When
+  one names principals, the script reads your object id and group ids from
+  Microsoft Graph (`GET /me`) to tell; those ids are never sent.
 
 It prints the exact JSON it would send, then asks. Only `yes` sends it, with
 your single-use pairing code, to the Kubespace address on your setup card. It

@@ -10,7 +10,10 @@ reads. For the scope you name it collects:
   managed identity, its federated credential, the Reader role assignment or the deployment;
 - which of the resource providers Kubespace reads through are not registered;
 - your own effective permissions at each management group and enabled subscription, as Azure reports them to
-  you, kept only where they grant or exclude what the Deploy to Azure deployment needs (SEC-1049).
+  you, kept only where they grant or exclude what the Deploy to Azure deployment needs (SEC-1049);
+- the deny assignments at or above each of those scopes, which the permissions API leaves out, kept only where
+  they deny what the deployment needs (SEC-1051). Whether one applies to you is worked out here, from your object
+  id and group ids; those ids are never sent.
 
 It prints the exact JSON it would send, then asks before sending it to Kubespace with your
 single-use pairing code. It never sends credentials or tokens, and it never creates, assigns or
@@ -26,6 +29,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -64,6 +68,10 @@ MAX_SUBSCRIPTIONS = 1000
 # Policy and provider reads are per subscription; past this many the sections say truncated.
 MAX_READ_SUBSCRIPTIONS = 200
 API = "https://management.azure.com"
+GRAPH = "https://graph.microsoft.com/v1.0"
+# Azure's "All Principals" in a deny assignment.
+ALL_PRINCIPALS = "00000000-0000-0000-0000-000000000000"
+MAX_DENY_ASSIGNMENTS = 50
 CODE = re.compile(r"ksp_[A-Z2-7]{26}\Z")
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 GROUP = r"[A-Za-z0-9_().-]{1,90}"
@@ -554,6 +562,129 @@ def permission_scopes(kind: str, ident: str, tenant: str | None, groups: dict[st
     return list(dict.fromkeys(scopes))
 
 
+# --- Deny assignments (SEC-1051) -----------------------------------------------------------------
+
+
+class Caller:
+    """Who is signed in, read only when a deny assignment names principals. Used here and never sent."""
+
+    def __init__(self, reader: Reader) -> None:
+        self.reader = reader
+        self.lock = threading.Lock()
+        self.read = False
+        self.user: str | None = None
+        self.groups: set[str] | None = None
+
+    def identity(self) -> tuple[str | None, set[str] | None]:
+        with self.lock:
+            if not self.read:
+                self.read = True
+                try:
+                    me = self.reader.json("rest", "--method", "get", "--url", f"{GRAPH}/me?$select=id") or {}
+                    self.user = _uuid(me.get("id"))
+                except Unreadable:
+                    return None, None
+                groups: set[str] = set()
+                url = f"{GRAPH}/me/transitiveMemberOf/microsoft.graph.group?$select=id"
+                try:
+                    for _ in range(20):
+                        page = self.reader.json("rest", "--method", "get", "--url", url) or {}
+                        groups |= {g for found in page.get("value") or [] if (g := _uuid(found.get("id")))}
+                        url = str(page.get("@odata.nextLink") or "")
+                        if not url:
+                            self.groups = groups
+                        if not url.startswith(f"{GRAPH}/"):
+                            break
+                except Unreadable:
+                    pass
+            return self.user, self.groups
+
+
+def _named(principals: Any, caller: Caller) -> bool | None:
+    """Whether the signed-in caller is one of these principals, themselves or through a group. None: can't tell."""
+    ids = {_uuid(p.get("id")) for p in principals or [] if isinstance(p, dict)}
+    if not ids:
+        return False
+    if ALL_PRINCIPALS in ids:
+        return True
+    user, groups = caller.identity()
+    if user is None:
+        return None
+    if user in ids or (groups and groups & ids):
+        return True
+    by_group = any(str(p.get("type", "")).lower() == "group" for p in principals if isinstance(p, dict))
+    return None if by_group and groups is None else False
+
+
+def _caller_state(props: dict[str, Any], caller: Caller) -> str:
+    """denied: it applies to you. excluded: it excludes you, or names others only. unknown: could not tell."""
+    excluded = _named(props.get("excludePrincipals"), caller)
+    if excluded:
+        return "excluded"
+    applies = _named(props.get("principals"), caller)
+    if applies is False:
+        return "excluded"
+    return "denied" if applies and excluded is False else "unknown"
+
+
+def denies_at(reader: Reader, caller: Caller, scope: str) -> list[dict[str, Any]]:
+    """The deny assignments at or above one scope that deny an action the deployment needs.
+
+    ``GET {scope}/providers/Microsoft.Authorization/denyAssignments?$filter=atScope()``. Reader can read them.
+    """
+    found: list[dict[str, Any]] = []
+    url = f"{API}{scope}/providers/Microsoft.Authorization/denyAssignments?api-version=2022-04-01&$filter=atScope()"
+    for _ in range(5):
+        page = reader.json("rest", "--method", "get", "--url", url) or {}
+        for assignment in page.get("value") or []:
+            props = (assignment.get("properties") if isinstance(assignment, dict) else None) or {}
+            name = _uuid(str(assignment.get("id", "")).rsplit("/", 1)[-1])
+            at = str(props.get("scope") or "")
+            if not name or not (at == "/" or _ASSIGNMENT_SCOPE.fullmatch(at)):
+                continue
+            if props.get("doNotApplyToChildScopes") and at.lower() != scope.lower():
+                continue
+            entries = [{"actions": _relevant(p.get("actions")), "not_actions": _relevant(p.get("notActions"))}
+                       for p in props.get("permissions") or [] if isinstance(p, dict)]
+            entries = [e for e in entries if any(
+                any(_matches(a, action) for a in e["actions"]) and not any(_matches(n, action) for n in e["not_actions"])
+                for action in _wanted())]
+            if entries:
+                found.append({"id": name, "scope": at, "permissions": entries[:MAX_PERMISSION_ENTRIES],
+                              "caller": _caller_state(props, caller)})
+        url = str(page.get("nextLink") or "")
+        if not url.startswith(f"{API}/"):
+            break
+    return found[:MAX_DENY_ASSIGNMENTS]
+
+
+def deny_assignments(reader: Reader, scopes: list[str]) -> dict[str, Any]:
+    """The deny assignments at each scope, or why they could not be read."""
+    caller = Caller(reader)
+
+    def one(scope: str) -> tuple[str, list[dict[str, Any]] | None, str | None]:
+        try:
+            return scope, denies_at(reader, caller, scope), None
+        except Unreadable as refused:
+            return scope, None, refused.reason
+
+    if not scopes:
+        raise Unreadable("not_found")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(one, scopes[:MAX_READ_SUBSCRIPTIONS]))
+    items = [{"scope": scope, "deny_assignments": found} for scope, found, _ in results if found is not None]
+    unreadable = [{"scope": scope, "reason": reason or "error"} for scope, found, reason in results if found is None]
+    if results and not items:
+        raise Unreadable(unreadable[0]["reason"])
+    out: dict[str, Any] = {"items": items, "unreadable": unreadable}
+    if unreadable:
+        reasons = {u["reason"] for u in unreadable}
+        out.update({"status": "partial", "reason": reasons.pop() if len(reasons) == 1 else "error"})
+    if len(scopes) > MAX_READ_SUBSCRIPTIONS:
+        out["truncated"] = True
+    return out
+
+
 # --- The summary ---------------------------------------------------------------------------------
 
 
@@ -587,6 +718,8 @@ def collect(scope: str, run: Runner = az, now: Callable[[], datetime] | None = N
         "resource_providers": _section(lambda: resource_providers(reader, readable))
         if subscriptions["status"] != "unknown" else unknown,
         "caller_permissions": _section(lambda: caller_permissions(
+            reader, permission_scopes(kind, ident, tenant, groups, readable))),
+        "deny_assignments": _section(lambda: deny_assignments(
             reader, permission_scopes(kind, ident, tenant, groups, readable))),
     }
     return _clean(summary)
