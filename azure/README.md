@@ -23,7 +23,16 @@ For the scope you name (`directory`, `managementGroups/<id>` or
   assignment in `DoNotEnforce` mode is listed as not enforced;
 - which of the resource providers Kubespace reads through
   (`Microsoft.ContainerService`, `Microsoft.KubernetesConfiguration`,
-  `Microsoft.ManagedIdentity`) are not registered in each subscription.
+  `Microsoft.ManagedIdentity`) are not registered in each subscription;
+- your own effective permissions at each management group and enabled
+  subscription, as `GET {scope}/providers/Microsoft.Authorization/permissions`
+  returns them to you. Only the patterns that grant or exclude what the Deploy
+  to Azure deployment needs are kept: deploying
+  (`Microsoft.Resources/deployments/write`, `.../validate/action`), assigning
+  roles (`Microsoft.Authorization/roleAssignments/write`) and creating the
+  identity (resource group, user-assigned identity and federated credential
+  writes). Kubespace tells you which of these is missing and where. Nobody has
+  rights at the tenant root group by default, not even a Global Administrator.
 
 It prints the exact JSON it would send, then asks. Only `yes` sends it, with
 your single-use pairing code, to the Kubespace address on your setup card. It
@@ -58,4 +67,4 @@ Kubespace takes every provider's pre-flight at the same address. Add
 Reader on the scope is enough for everything except the management-group
 tree, which needs Management Group Reader (or Reader at the root group).
 Without it the subscriptions you can see in the directory are listed without
-their group.
+their group. Reading your own permissions needs no role.

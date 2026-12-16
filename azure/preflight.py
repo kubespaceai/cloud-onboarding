@@ -8,7 +8,9 @@ reads. For the scope you name it collects:
 - the management groups and the subscriptions under them;
 - Azure Policy assignments whose deny effect would stop the setup: creating the user-assigned
   managed identity, its federated credential, the Reader role assignment or the deployment;
-- which of the resource providers Kubespace reads through are not registered.
+- which of the resource providers Kubespace reads through are not registered;
+- your own effective permissions at each management group and enabled subscription, as Azure reports them to
+  you, kept only where they grant or exclude what the Deploy to Azure deployment needs (SEC-1049).
 
 It prints the exact JSON it would send, then asks before sending it to Kubespace with your
 single-use pairing code. It never sends credentials or tokens, and it never creates, assigns or
@@ -43,6 +45,20 @@ TARGET_TYPES = {
     "microsoft.resources/deployments": "deployment",
 }
 TARGETS = ("managed_identity", "federated_credential", "role_assignment", "deployment")
+# SEC-1049: what the person who deploys the setup needs, by right. Deploying and assigning roles apply at the scope
+# the setup covers; creating the identity applies in the subscription that holds it. Kubespace decides from these;
+# the summary keeps only the permission patterns that match one of them, so it carries no other right you hold.
+REQUIRED_ACTIONS = {
+    "deploy": ("Microsoft.Resources/deployments/write", "Microsoft.Resources/deployments/validate/action"),
+    "assign_roles": ("Microsoft.Authorization/roleAssignments/write",),
+    "create_identity": ("Microsoft.Resources/deployments/write", "Microsoft.Resources/subscriptions/resourceGroups/write",
+                        "Microsoft.ManagedIdentity/userAssignedIdentities/write",
+                        "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write"),
+}
+# An Azure action or wildcard pattern, such as */read, Microsoft.Authorization/*/Write or *.
+ACTION = re.compile(r"[A-Za-z0-9*][A-Za-z0-9.*/_-]{0,199}\Z")
+MAX_PATTERNS = 50
+MAX_PERMISSION_ENTRIES = 50
 MAX_GROUPS = 500
 MAX_SUBSCRIPTIONS = 1000
 # Policy and provider reads are per subscription; past this many the sections say truncated.
@@ -458,6 +474,86 @@ def resource_providers(reader: Reader, subscriptions: list[str]) -> dict[str, An
     return out
 
 
+# --- Your own permissions (SEC-1049) -------------------------------------------------------------
+
+
+def _wanted() -> list[str]:
+    return sorted({a.lower() for actions in REQUIRED_ACTIONS.values() for a in actions})
+
+
+def _matches(pattern: str, action: str) -> bool:
+    """Azure's action match: case-insensitive, and * stands for any run of characters, slashes included."""
+    return re.fullmatch(re.escape(pattern.lower()).replace(r"\*", ".*"), action.lower()) is not None
+
+
+def _relevant(patterns: Any) -> list[str]:
+    """The patterns that match a required action, deduplicated, in their order. Anything else is dropped."""
+    wanted = _wanted()
+    kept: list[str] = []
+    for pattern in patterns if isinstance(patterns, list) else []:
+        if isinstance(pattern, str) and ACTION.fullmatch(pattern) and pattern not in kept and \
+                any(_matches(pattern, action) for action in wanted):
+            kept.append(pattern)
+    return kept[:MAX_PATTERNS]
+
+
+def permissions_at(reader: Reader, scope: str) -> list[dict[str, list[str]]]:
+    """Your effective permissions at one scope, one entry per role that grants any: actions minus not-actions.
+
+    ``GET {scope}/providers/Microsoft.Authorization/permissions`` answers for the signed-in caller only and
+    needs no role of its own. An entry's not-actions subtract from its own actions only, so entries stay apart.
+    """
+    entries: list[dict[str, list[str]]] = []
+    url = f"{API}{scope}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"
+    for _ in range(5):
+        page = reader.json("rest", "--method", "get", "--url", url) or {}
+        for found in page.get("value") or []:
+            if not isinstance(found, dict):
+                continue
+            entry = {"actions": _relevant(found.get("actions")), "not_actions": _relevant(found.get("notActions"))}
+            if entry["actions"] and entry not in entries:
+                entries.append(entry)
+        url = str(page.get("nextLink") or "")
+        if not url.startswith(f"{API}/"):
+            break
+    return entries[:MAX_PERMISSION_ENTRIES]
+
+
+def caller_permissions(reader: Reader, scopes: list[str]) -> dict[str, Any]:
+    """Your permissions at each scope, or why it could not be read. Nothing is created or changed."""
+    def one(scope: str) -> tuple[str, list[dict[str, list[str]]] | None, str | None]:
+        try:
+            return scope, permissions_at(reader, scope), None
+        except Unreadable as refused:
+            return scope, None, refused.reason
+
+    if not scopes:
+        raise Unreadable("not_found")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(one, scopes[:MAX_READ_SUBSCRIPTIONS]))
+    items = [{"scope": scope, "permissions": found} for scope, found, _ in results if found is not None]
+    unreadable = [{"scope": scope, "reason": reason or "error"} for scope, found, reason in results if found is None]
+    if results and not items:
+        raise Unreadable(unreadable[0]["reason"])
+    out: dict[str, Any] = {"items": items, "unreadable": unreadable}
+    if unreadable:
+        reasons = {u["reason"] for u in unreadable}
+        out.update({"status": "partial", "reason": reasons.pop() if len(reasons) == 1 else "error"})
+    if len(scopes) > MAX_READ_SUBSCRIPTIONS:
+        out["truncated"] = True
+    return out
+
+
+def permission_scopes(kind: str, ident: str, tenant: str | None, groups: dict[str, Any],
+                      subscriptions: list[str]) -> list[str]:
+    """The scope the command names first, then each management group listed, then each enabled subscription."""
+    root = ident if kind == "managementGroups" else tenant if kind == "directory" else None
+    names = ([root] if root else []) + [g["id"] for g in groups.get("items", [])]
+    scopes = [f"/providers/Microsoft.Management/managementGroups/{name}" for name in names]
+    scopes += [f"/subscriptions/{sub}" for sub in ([ident] if kind == "subscriptions" else []) + subscriptions]
+    return list(dict.fromkeys(scopes))
+
+
 # --- The summary ---------------------------------------------------------------------------------
 
 
@@ -490,6 +586,8 @@ def collect(scope: str, run: Runner = az, now: Callable[[], datetime] | None = N
         if subscriptions["status"] != "unknown" or kind == "managementGroups" else unknown,
         "resource_providers": _section(lambda: resource_providers(reader, readable))
         if subscriptions["status"] != "unknown" else unknown,
+        "caller_permissions": _section(lambda: caller_permissions(
+            reader, permission_scopes(kind, ident, tenant, groups, readable))),
     }
     return _clean(summary)
 
