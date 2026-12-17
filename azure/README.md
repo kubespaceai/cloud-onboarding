@@ -15,7 +15,9 @@ deploys nothing.
 For the scope you name (`directory`, `managementGroups/<id>` or
 `subscriptions/<subscription-id>`) it collects:
 
-- the directory (Microsoft Entra tenant) you are signed in to;
+- the directory (Microsoft Entra tenant) you are signed in to, and the user
+  principal name you are signed in as (`user.name` of `az account show`, for
+  a user sign-in only), so Kubespace can name the account that lacks a right;
 - the management groups and the subscriptions under them;
 - Azure Policy assignments, inherited ones included, whose `deny` effect
   would stop the setup: creating the user-assigned managed identity, its
@@ -47,7 +49,7 @@ For the scope you name (`directory`, `managementGroups/<id>` or
 It prints the exact JSON it would send, then asks. Only `yes` sends it, with
 your single-use pairing code, to the Kubespace address on your setup card. It
 refuses any address outside `kubespace.ai`. It never sends credentials,
-tokens, your user name or anything outside the list above. Whatever you can't
+tokens or anything outside the list above. Whatever you can't
 read is reported as unknown with the reason (`permission_denied`,
 `not_found`, `not_signed_in`), never as absent.
 

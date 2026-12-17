@@ -4,7 +4,7 @@
 Runs under your own Azure CLI session (Azure Cloud Shell, or any shell after ``az login``) and only
 reads. For the scope you name it collects:
 
-- the directory (Microsoft Entra tenant);
+- the directory (Microsoft Entra tenant), and the user principal name you are signed in as;
 - the management groups and the subscriptions under them;
 - Azure Policy assignments whose deny effect would stop the setup: creating the user-assigned
   managed identity, its federated credential, the Reader role assignment or the deployment;
@@ -144,6 +144,14 @@ def _display(value: Any) -> str | None:
     return value if isinstance(value, str) and _DISPLAY.fullmatch(value) and not SECRET.search(value) else None
 
 
+_UPN = re.compile(r"[^@\s\x00-\x1f\x7f]{1,113}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63}){1,8}\Z")
+
+
+def _upn(value: Any) -> str | None:
+    """SEC-1091: a user principal name as ``az account show`` reports it, e.g. alex@contoso.com."""
+    return value if isinstance(value, str) and _UPN.fullmatch(value) and not SECRET.search(value) else None
+
+
 def _uuid(value: Any) -> str | None:
     return value.lower() if isinstance(value, str) and re.fullmatch(UUID, value) else None
 
@@ -164,6 +172,11 @@ def directory_of(reader: Reader) -> dict[str, Any]:
     if not tenant:
         raise Unreadable("not_signed_in")
     found: dict[str, Any] = {"id": tenant}
+    # SEC-1091: the account you are signed in as, so Kubespace can name it when it lacks a right. A user only: a
+    # service principal or managed identity sign-in sends nothing here.
+    user = account.get("user") if isinstance(account.get("user"), dict) else {}
+    if str(user.get("type", "")).lower() == "user" and (upn := _upn(user.get("name"))):
+        found["account"] = upn
     try:
         for listed in (reader.get("/tenants", "2022-12-01") or {}).get("value", []):
             if _uuid(listed.get("tenantId")) == tenant and (name := _display(listed.get("displayName"))):
@@ -747,7 +760,7 @@ def collect(scope: str, run: Runner = az, now: Callable[[], datetime] | None = N
 def _clean(summary: dict[str, Any]) -> dict[str, Any]:
     for section in summary.values():
         if isinstance(section, dict) and section.get("status") == "unknown":
-            for key in ("items", "unreadable", "id", "display_name", "truncated"):
+            for key in ("items", "unreadable", "id", "display_name", "account", "truncated"):
                 section.pop(key, None)
         if isinstance(section, dict) and section.get("status") == "read":
             section.pop("reason", None)
