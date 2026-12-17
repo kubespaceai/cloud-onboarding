@@ -39,7 +39,10 @@ For the scope you name (`directory`, `managementGroups/<id>` or
   Only those that deny one of the actions above are sent: the assignment's id
   and scope, the matching action patterns, and whether it applies to you. When
   one names principals, the script reads your object id and group ids from
-  Microsoft Graph (`GET /me`) to tell; those ids are never sent.
+  Microsoft Graph (`GET /me`) to tell; those ids are never sent. In each
+  subscription it also reads the deny assignments on the resource group the
+  deployment creates for the identity, `rg-kubespace-reader`, when that group
+  already exists: Azure puts a deny assignment on what it protects.
 
 It prints the exact JSON it would send, then asks. Only `yes` sends it, with
 your single-use pairing code, to the Kubespace address on your setup card. It

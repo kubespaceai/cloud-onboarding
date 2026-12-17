@@ -13,7 +13,9 @@ reads. For the scope you name it collects:
   you, kept only where they grant or exclude what the Deploy to Azure deployment needs (SEC-1049);
 - the deny assignments at or above each of those scopes, which the permissions API leaves out, kept only where
   they deny what the deployment needs (SEC-1051). Whether one applies to you is worked out here, from your object
-  id and group ids; those ids are never sent.
+  id and group ids; those ids are never sent. In each of those subscriptions it also reads the ones on the
+  resource group the deployment creates for the identity (rg-kubespace-reader), when that group already exists
+  (SEC-1068).
 
 It prints the exact JSON it would send, then asks before sending it to Kubespace with your
 single-use pairing code. It never sends credentials or tokens, and it never creates, assigns or
@@ -72,6 +74,9 @@ GRAPH = "https://graph.microsoft.com/v1.0"
 # Azure's "All Principals" in a deny assignment.
 ALL_PRINCIPALS = "00000000-0000-0000-0000-000000000000"
 MAX_DENY_ASSIGNMENTS = 50
+# The resource group the Deploy to Azure template creates for the identity (its resourceGroupName default). Azure puts
+# deny assignments on what they protect, so one on this group, when it already exists, is read there (SEC-1068).
+IDENTITY_RESOURCE_GROUP = "rg-kubespace-reader"
 CODE = re.compile(r"ksp_[A-Z2-7]{26}\Z")
 UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 GROUP = r"[A-Za-z0-9_().-]{1,90}"
@@ -668,14 +673,28 @@ def deny_assignments(reader: Reader, scopes: list[str]) -> dict[str, Any]:
         except Unreadable as refused:
             return scope, None, refused.reason
 
+    def group(scope: str) -> tuple[str, list[dict[str, Any]] | None, str | None]:
+        """SEC-1068: those on the identity's resource group itself; the ones above it are read at its subscription."""
+        rg = f"{scope}/resourceGroups/{IDENTITY_RESOURCE_GROUP}"
+        try:
+            return rg, [d for d in denies_at(reader, caller, rg) if d["scope"].lower() == rg.lower()], None
+        except Unreadable as refused:
+            return rg, None, refused.reason
+
     if not scopes:
         raise Unreadable("not_found")
+    read = scopes[:MAX_READ_SUBSCRIPTIONS]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(one, scopes[:MAX_READ_SUBSCRIPTIONS]))
+        results = list(pool.map(one, read))
+        groups = list(pool.map(group, [s for s in read if s.startswith("/subscriptions/")]))
     items = [{"scope": scope, "deny_assignments": found} for scope, found, _ in results if found is not None]
     unreadable = [{"scope": scope, "reason": reason or "error"} for scope, found, reason in results if found is None]
     if results and not items:
         raise Unreadable(unreadable[0]["reason"])
+    # A group that does not exist yet has none: the deployment creates it. Only a group with one is posted.
+    items += [{"scope": scope, "deny_assignments": found} for scope, found, _ in groups if found]
+    unreadable += [{"scope": scope, "reason": reason or "error"} for scope, found, reason in groups
+                   if found is None and reason != "not_found"]
     out: dict[str, Any] = {"items": items, "unreadable": unreadable}
     if unreadable:
         reasons = {u["reason"] for u in unreadable}
